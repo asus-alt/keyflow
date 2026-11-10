@@ -1,0 +1,61 @@
+# build.ps1 -- compile KeyFlow with the .NET Framework 4.8 csc.exe and run the selftest.
+# No .NET SDK / MSBuild / NuGet is required.
+#
+# v0.6 produces TWO binaries from the same sources:
+#   bin\KeyFlow.exe      - /target:winexe : tray application, NO console window
+#   bin\KeyFlow-cli.exe  - /target:exe    : console binary for --selftest/--tune/--decide/--help
+#
+# Usage:
+#   powershell -ExecutionPolicy Bypass -File build.ps1            # build both + selftest via CLI
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -SkipTests # build only
+param(
+    [switch]$SkipTests
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$src = Join-Path $root 'src'
+$bin = Join-Path $root 'bin'
+$guiExe = Join-Path $bin 'KeyFlow.exe'
+$cliExe = Join-Path $bin 'KeyFlow-cli.exe'
+$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $csc)) { throw "csc.exe not found at $csc" }
+
+New-Item -ItemType Directory -Force -Path $bin | Out-Null
+$sources = Get-ChildItem (Join-Path $src '*.cs') | Where-Object { $_.Name -ne '_gztest.cs' } | ForEach-Object { $_.FullName }
+if (-not $sources) { throw "no C# sources in $src" }
+
+$commonArgs = @(
+    '/nologo',
+    '/langversion:5',
+    '/optimize+',
+    '/codepage:65001',
+    '/warn:4',
+    '/r:System.dll',
+    '/r:System.Core.dll',
+    '/r:System.Windows.Forms.dll',
+    '/r:System.Drawing.dll'
+) + $sources
+
+function Build-One {
+    param([string]$Target, [string]$OutFile)
+    $args = @("/target:$Target", "/out:$OutFile") + $commonArgs
+    Write-Host "Compiling $($sources.Count) sources -> $OutFile (/target:$Target) ..."
+    & $csc @args
+    if ($LASTEXITCODE -ne 0) { throw "csc.exe failed for $OutFile with exit code $LASTEXITCODE" }
+    Write-Host ("Built: {0} ({1} bytes)" -f $OutFile, (Get-Item $OutFile).Length)
+}
+
+Build-One 'winexe' $guiExe
+Build-One 'exe' $cliExe
+
+if (-not $SkipTests) {
+    Write-Host ""
+    Write-Host "Running --selftest through KeyFlow-cli.exe ..."
+    $env:PYTHONUTF8 = '1'
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    & $cliExe --selftest
+    $code = $LASTEXITCODE
+    Write-Host "selftest exit code: $code"
+    if ($code -ne 0) { throw "selftest failed with exit code $code" }
+}
+Write-Host "Done."

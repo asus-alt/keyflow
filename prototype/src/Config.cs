@@ -1,0 +1,474 @@
+// Config.cs -- persisted settings in %APPDATA%\KeyFlow\config.json (or --config path).
+// Schema version 3 (v0.3): double Left Shift is a layout toggle for the last segment.
+// Old v2 keys (undoEnabled / undoDoubleShiftWindowMs / undoTimeoutMs) are still READ for
+// migration but never written again.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Microsoft.Win32;
+
+namespace KeyFlow
+{
+    public sealed class AppConfig
+    {
+        public const string ModeMonitor = "monitor";
+        public const string ModeActive = "active";
+        public const int SchemaVersion = 5;
+
+        public int Version = SchemaVersion;
+        /// <summary>True when the loaded file used an older schema and should be re-saved.</summary>
+        public bool WasMigrated = false;
+        public bool Enabled = true;
+        public string Mode = ModeMonitor;           // monitor (safe, no input) | active
+        public int AutoMinLetters = 2;
+        public double[] Thresholds = new double[] { 0.0, 1.0, 2.12, 2.0, 0.0, 0.0 };
+        public double OovPenalty = -1.0;
+        public bool UseWordDictionary = true;
+        public bool HotkeysEnabled = true;
+        public string HotkeyLastWord = "Ctrl+Shift+1";
+        public string HotkeySelection = "Ctrl+Shift+2";
+        public bool AllowHotkeysInMonitor = false;
+        public List<string> ExcludedProcesses = new List<string>();
+        public bool Autostart = false;
+        public bool LogDecisions = true;
+        public int MaxAutoRetypeLength = 40;
+        public bool EvaluateOnPunctuation = true;
+        public bool Silent = false;
+
+        // ---- v0.3: double Left Shift = layout toggle of the last segment ----
+        public bool DoubleShiftConvertEnabled = true;
+        public int DoubleShiftWindowMs = 400;
+        public int SegmentConvertTimeoutMs = 60000;
+
+        // ---- v0.5: full hook unload while a game is in focus / manual pause ----
+        public bool PauseHookInGames = true;
+        public int PauseHookInGamesPollMs = 500;
+        public bool ManualPaused = false;
+
+        // ---- v0.2: game auto-detection ----
+        public bool GameAutoDetect = true;
+        public bool GameFullscreenHeuristic = true;
+        public List<string> GameProcesses = new List<string>();
+        public List<string> BrowserWhitelist = new List<string>(new string[]
+        {
+            "chrome", "firefox", "msedge", "opera", "brave", "vivaldi", "yandex",
+            "iexplore", "chromium", "thorium", "waterfox", "librewolf",
+        });
+
+        // ------------------------------------------------------------------
+        //  paths
+        // ------------------------------------------------------------------
+        /// <summary>Set from --config; when null the default %APPDATA%\KeyFlow\config.json is used.</summary>
+        public static string ConfigFilePath;
+
+        public static string ConfigDir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KeyFlow"); }
+        }
+
+        public static string ConfigPath { get { return Path.Combine(ConfigDir, "config.json"); } }
+
+        /// <summary>Config file the running instance reads/writes (honours --config).</summary>
+        public static string EffectiveConfigPath
+        {
+            get { return string.IsNullOrEmpty(ConfigFilePath) ? ConfigPath : ConfigFilePath; }
+        }
+
+        public static string LogPathValue { get { return Path.Combine(ConfigDir, "keyflow.log"); } }
+
+        public static string AppDir
+        {
+            get { return AppDomain.CurrentDomain.BaseDirectory; }
+        }
+
+        public static string ResolveModelPath(string explicitPath)
+        {
+            if (!string.IsNullOrEmpty(explicitPath)) return explicitPath;
+            string[] candidates = new string[]
+            {
+                Path.Combine(AppDir, "model", "model.bin"),
+                Path.Combine(AppDir, "..", "model", "model.bin"),
+                Path.Combine(AppDir, "..", "..", "model", "model.bin"),
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string abs = Path.GetFullPath(candidates[i]);
+                if (File.Exists(abs) || File.Exists(abs + ".gz")) return abs;
+            }
+            return Path.GetFullPath(candidates[1]);
+        }
+
+        public static string ResolveTestDataDir()
+        {
+            string[] candidates = new string[]
+            {
+                Path.Combine(AppDir, "testdata"),
+                Path.Combine(AppDir, "..", "testdata"),
+                Path.Combine(AppDir, "..", "..", "testdata"),
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string abs = Path.GetFullPath(candidates[i]);
+                if (Directory.Exists(abs)) return abs;
+            }
+            return Path.GetFullPath(candidates[1]);
+        }
+
+        // ------------------------------------------------------------------
+        public AppConfig Clone()
+        {
+            AppConfig c = new AppConfig();
+            c.CopyFrom(this);
+            return c;
+        }
+
+        public void CopyFrom(AppConfig other)
+        {
+            if (other == null) return;
+            Version = other.Version;
+            Enabled = other.Enabled;
+            Mode = other.Mode;
+            AutoMinLetters = other.AutoMinLetters;
+            Thresholds = (double[])other.Thresholds.Clone();
+            OovPenalty = other.OovPenalty;
+            UseWordDictionary = other.UseWordDictionary;
+            HotkeysEnabled = other.HotkeysEnabled;
+            HotkeyLastWord = other.HotkeyLastWord;
+            HotkeySelection = other.HotkeySelection;
+            AllowHotkeysInMonitor = other.AllowHotkeysInMonitor;
+            ExcludedProcesses = new List<string>(other.ExcludedProcesses);
+            Autostart = other.Autostart;
+            LogDecisions = other.LogDecisions;
+            MaxAutoRetypeLength = other.MaxAutoRetypeLength;
+            EvaluateOnPunctuation = other.EvaluateOnPunctuation;
+            Silent = other.Silent;
+            DoubleShiftConvertEnabled = other.DoubleShiftConvertEnabled;
+            DoubleShiftWindowMs = other.DoubleShiftWindowMs;
+            SegmentConvertTimeoutMs = other.SegmentConvertTimeoutMs;
+            PauseHookInGames = other.PauseHookInGames;
+            PauseHookInGamesPollMs = other.PauseHookInGamesPollMs;
+            ManualPaused = other.ManualPaused;
+            GameAutoDetect = other.GameAutoDetect;
+            GameFullscreenHeuristic = other.GameFullscreenHeuristic;
+            GameProcesses = new List<string>(other.GameProcesses);
+            BrowserWhitelist = new List<string>(other.BrowserWhitelist);
+            Normalize();
+        }
+
+        public void Normalize()
+        {
+            if (Mode != ModeActive) Mode = ModeMonitor;
+            if (Version < SchemaVersion) Version = SchemaVersion;
+            if (AutoMinLetters < 2) AutoMinLetters = 2;
+            if (AutoMinLetters > 6) AutoMinLetters = 6;
+            if (Thresholds == null || Thresholds.Length != 6)
+            {
+                double[] fixedThresholds = new double[] { 0.0, 1.0, 2.12, 2.0, 0.0, 0.0 };
+                if (Thresholds != null)
+                {
+                    for (int i = 0; i < Thresholds.Length && i < 6; i++) fixedThresholds[i] = Thresholds[i];
+                }
+                Thresholds = fixedThresholds;
+            }
+            for (int i = 0; i < Thresholds.Length; i++)
+            {
+                if (Thresholds[i] < -5.0) Thresholds[i] = -5.0;
+                if (Thresholds[i] > 10.0) Thresholds[i] = 10.0;
+            }
+            if (OovPenalty > 0) OovPenalty = 0;
+            if (OovPenalty < -12) OovPenalty = -12;
+            if (MaxAutoRetypeLength < 1) MaxAutoRetypeLength = 1;
+            if (MaxAutoRetypeLength > 120) MaxAutoRetypeLength = 120;
+            if (ExcludedProcesses == null) ExcludedProcesses = new List<string>();
+            ExcludedProcesses = CleanProcessList(ExcludedProcesses);
+            if (HotkeyLastWord == null) HotkeyLastWord = "Ctrl+Shift+1";
+            if (HotkeySelection == null) HotkeySelection = "Ctrl+Shift+2";
+
+            // v0.3 settings
+            if (DoubleShiftWindowMs < 100) DoubleShiftWindowMs = 100;
+            if (DoubleShiftWindowMs > 2000) DoubleShiftWindowMs = 2000;
+            if (SegmentConvertTimeoutMs < 1000) SegmentConvertTimeoutMs = 1000;
+            if (SegmentConvertTimeoutMs > 3600000) SegmentConvertTimeoutMs = 3600000;
+            if (PauseHookInGamesPollMs < 100) PauseHookInGamesPollMs = 100;
+            if (PauseHookInGamesPollMs > 5000) PauseHookInGamesPollMs = 5000;
+
+            // v0.2 settings
+            GameProcesses = CleanProcessList(GameProcesses);
+            BrowserWhitelist = CleanProcessList(BrowserWhitelist);
+            if (BrowserWhitelist.Count == 0)
+            {
+                BrowserWhitelist = new List<string>(new string[]
+                {
+                    "chrome", "firefox", "msedge", "opera", "brave", "vivaldi", "yandex",
+                });
+            }
+        }
+
+        private static List<string> CleanProcessList(List<string> input)
+        {
+            List<string> clean = new List<string>();
+            if (input == null) return clean;
+            for (int i = 0; i < input.Count; i++)
+            {
+                string p = (input[i] ?? "").Trim();
+                if (p.Length == 0) continue;
+                bool dup = false;
+                for (int j = 0; j < clean.Count; j++)
+                    if (string.Equals(clean[j], p, StringComparison.OrdinalIgnoreCase)) dup = true;
+                if (!dup) clean.Add(p);
+            }
+            return clean;
+        }
+
+        // ------------------------------------------------------------------
+        public bool IsExcluded(string processName)
+        {
+            if (string.IsNullOrEmpty(processName)) return false;
+            for (int i = 0; i < ExcludedProcesses.Count; i++)
+            {
+                if (string.Equals(ExcludedProcesses[i], processName, StringComparison.OrdinalIgnoreCase)) return true;
+                if (string.Equals(ExcludedProcesses[i], processName + ".exe", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        public void AddExclusion(string processName)
+        {
+            if (string.IsNullOrEmpty(processName)) return;
+            if (!IsExcluded(processName))
+            {
+                ExcludedProcesses.Add(processName);
+                Normalize();
+            }
+        }
+
+        public void RemoveExclusion(string processName)
+        {
+            for (int i = ExcludedProcesses.Count - 1; i >= 0; i--)
+                if (string.Equals(ExcludedProcesses[i], processName, StringComparison.OrdinalIgnoreCase))
+                    ExcludedProcesses.RemoveAt(i);
+        }
+
+        public bool IsGameProcess(string processName)
+        {
+            return GameDetector.MatchesAny(processName, GameProcesses);
+        }
+
+        public void AddGameProcess(string processName)
+        {
+            if (string.IsNullOrEmpty(processName)) return;
+            string p = processName.Trim();
+            if (p.Length == 0 || IsGameProcess(p)) return;
+            GameProcesses.Add(p);
+            Normalize();
+        }
+
+        public void RemoveGameProcess(string processName)
+        {
+            for (int i = GameProcesses.Count - 1; i >= 0; i--)
+                if (string.Equals(GameProcesses[i], (processName ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
+                    GameProcesses.RemoveAt(i);
+        }
+
+        // ------------------------------------------------------------------
+        //  JSON
+        // ------------------------------------------------------------------
+        public Dictionary<string, object> ToJsonDict()
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>(StringComparer.Ordinal);
+            d["version"] = (long)Version;
+            d["enabled"] = Enabled;
+            d["mode"] = Mode;
+            d["autoMinLetters"] = (long)AutoMinLetters;
+            List<object> thr = new List<object>();
+            for (int i = 0; i < Thresholds.Length; i++) thr.Add(Thresholds[i]);
+            d["thresholds"] = thr;
+            d["oovPenalty"] = OovPenalty;
+            d["useWordDictionary"] = UseWordDictionary;
+            d["hotkeysEnabled"] = HotkeysEnabled;
+            d["hotkeyLastWord"] = HotkeyLastWord;
+            d["hotkeySelection"] = HotkeySelection;
+            d["allowHotkeysInMonitor"] = AllowHotkeysInMonitor;
+            List<object> ex = new List<object>();
+            for (int i = 0; i < ExcludedProcesses.Count; i++) ex.Add(ExcludedProcesses[i]);
+            d["excludedProcesses"] = ex;
+            d["autostart"] = Autostart;
+            d["logDecisions"] = LogDecisions;
+            d["maxAutoRetypeLength"] = (long)MaxAutoRetypeLength;
+            d["evaluateOnPunctuation"] = EvaluateOnPunctuation;
+            d["silent"] = Silent;
+            d["doubleShiftConvertEnabled"] = DoubleShiftConvertEnabled;
+            d["doubleShiftWindowMs"] = (long)DoubleShiftWindowMs;
+            d["segmentConvertTimeoutMs"] = (long)SegmentConvertTimeoutMs;
+            d["pauseHookInGames"] = PauseHookInGames;
+            d["pauseHookInGamesPollMs"] = (long)PauseHookInGamesPollMs;
+            d["manualPaused"] = ManualPaused;
+            d["gameAutoDetect"] = GameAutoDetect;
+            d["gameFullscreenHeuristic"] = GameFullscreenHeuristic;
+            List<object> games = new List<object>();
+            for (int i = 0; i < GameProcesses.Count; i++) games.Add(GameProcesses[i]);
+            d["gameProcesses"] = games;
+            List<object> browsers = new List<object>();
+            for (int i = 0; i < BrowserWhitelist.Count; i++) browsers.Add(BrowserWhitelist[i]);
+            d["browserWhitelist"] = browsers;
+            return d;
+        }
+
+        public static AppConfig FromJsonDict(Dictionary<string, object> d)
+        {
+            AppConfig c = new AppConfig();
+            if (d == null) return c;
+            c.Version = Json.GetInt(d, "version", c.Version);
+            int loadedVersion = c.Version;
+            c.Enabled = Json.GetBool(d, "enabled", c.Enabled);
+            c.Mode = Json.GetString(d, "mode", c.Mode);
+            c.AutoMinLetters = Json.GetInt(d, "autoMinLetters", c.AutoMinLetters);
+            List<object> thr = Json.GetArray(d, "thresholds");
+            if (thr != null && thr.Count > 0)
+            {
+                c.Thresholds = new double[6];
+                for (int i = 0; i < 6; i++)
+                {
+                    if (i < thr.Count)
+                    {
+                        object v = thr[i];
+                        if (v is double) c.Thresholds[i] = (double)v;
+                        else if (v is long) c.Thresholds[i] = (long)v;
+                        else c.Thresholds[i] = 0;
+                    }
+                    else c.Thresholds[i] = 0;
+                }
+            }
+            c.OovPenalty = Json.GetDouble(d, "oovPenalty", c.OovPenalty);
+            c.UseWordDictionary = Json.GetBool(d, "useWordDictionary", c.UseWordDictionary);
+            c.HotkeysEnabled = Json.GetBool(d, "hotkeysEnabled", c.HotkeysEnabled);
+            c.HotkeyLastWord = Json.GetString(d, "hotkeyLastWord", c.HotkeyLastWord);
+            c.HotkeySelection = Json.GetString(d, "hotkeySelection", c.HotkeySelection);
+            c.AllowHotkeysInMonitor = Json.GetBool(d, "allowHotkeysInMonitor", c.AllowHotkeysInMonitor);
+            List<object> ex = Json.GetArray(d, "excludedProcesses");
+            if (ex != null)
+            {
+                c.ExcludedProcesses = new List<string>();
+                for (int i = 0; i < ex.Count; i++)
+                    if (ex[i] is string) c.ExcludedProcesses.Add((string)ex[i]);
+            }
+            c.Autostart = Json.GetBool(d, "autostart", c.Autostart);
+            c.LogDecisions = Json.GetBool(d, "logDecisions", c.LogDecisions);
+            c.MaxAutoRetypeLength = Json.GetInt(d, "maxAutoRetypeLength", c.MaxAutoRetypeLength);
+            c.EvaluateOnPunctuation = Json.GetBool(d, "evaluateOnPunctuation", c.EvaluateOnPunctuation);
+            c.Silent = Json.GetBool(d, "silent", c.Silent);
+            c.PauseHookInGames = Json.GetBool(d, "pauseHookInGames", c.PauseHookInGames);
+            c.PauseHookInGamesPollMs = Json.GetInt(d, "pauseHookInGamesPollMs", c.PauseHookInGamesPollMs);
+            c.ManualPaused = Json.GetBool(d, "manualPaused", c.ManualPaused);
+            c.GameAutoDetect = Json.GetBool(d, "gameAutoDetect", c.GameAutoDetect);
+            c.GameFullscreenHeuristic = Json.GetBool(d, "gameFullscreenHeuristic", c.GameFullscreenHeuristic);
+            List<object> games = Json.GetArray(d, "gameProcesses");
+            if (games != null)
+            {
+                c.GameProcesses = new List<string>();
+                for (int i = 0; i < games.Count; i++)
+                    if (games[i] is string) c.GameProcesses.Add((string)games[i]);
+            }
+            List<object> browsers = Json.GetArray(d, "browserWhitelist");
+            if (browsers != null)
+            {
+                c.BrowserWhitelist = new List<string>();
+                for (int i = 0; i < browsers.Count; i++)
+                    if (browsers[i] is string) c.BrowserWhitelist.Add((string)browsers[i]);
+            }
+
+            // v3 keys
+            c.DoubleShiftConvertEnabled = Json.GetBool(d, "doubleShiftConvertEnabled", c.DoubleShiftConvertEnabled);
+            c.DoubleShiftWindowMs = Json.GetInt(d, "doubleShiftWindowMs", c.DoubleShiftWindowMs);
+            c.SegmentConvertTimeoutMs = Json.GetInt(d, "segmentConvertTimeoutMs", c.SegmentConvertTimeoutMs);
+
+            // v2 -> v3 migration: old undo* keys are understood but never written again
+            if (loadedVersion < 3)
+            {
+                if (d.ContainsKey("undoEnabled"))
+                    c.DoubleShiftConvertEnabled = Json.GetBool(d, "undoEnabled", c.DoubleShiftConvertEnabled);
+                if (d.ContainsKey("undoDoubleShiftWindowMs"))
+                    c.DoubleShiftWindowMs = Json.GetInt(d, "undoDoubleShiftWindowMs", c.DoubleShiftWindowMs);
+                if (d.ContainsKey("undoTimeoutMs"))
+                    c.SegmentConvertTimeoutMs = Json.GetInt(d, "undoTimeoutMs", c.SegmentConvertTimeoutMs);
+            }
+
+            // v3 -> v4 migration: only the old DEFAULT hotkeys are replaced; custom
+            // bindings are preserved (F-row is missing on many laptops).
+            if (loadedVersion < 4)
+            {
+                if (string.Equals(c.HotkeyLastWord, "Ctrl+Shift+F11", StringComparison.OrdinalIgnoreCase))
+                    c.HotkeyLastWord = "Ctrl+Shift+1";
+                if (string.Equals(c.HotkeySelection, "Ctrl+Shift+F12", StringComparison.OrdinalIgnoreCase))
+                    c.HotkeySelection = "Ctrl+Shift+2";
+            }
+
+            bool wasOld = loadedVersion < SchemaVersion;
+            c.Version = SchemaVersion;
+            c.WasMigrated = wasOld;
+            c.Normalize();
+            return c;
+        }
+
+        /// <summary>Load config; returns defaults when the file is missing. Throws on malformed JSON.</summary>
+        public static AppConfig Load(string path)
+        {
+            if (!File.Exists(path)) return new AppConfig();
+            string text = File.ReadAllText(path, Encoding.UTF8);
+            object parsed = Json.Parse(text);
+            Dictionary<string, object> d = Json.AsObject(parsed);
+            if (d == null) throw new FormatException("config root is not a JSON object");
+            return FromJsonDict(d);
+        }
+
+        public void Save(string path)
+        {
+            Normalize();
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string text = Json.SerializePretty(ToJsonDict());
+            File.WriteAllText(path, text + "\r\n", new UTF8Encoding(false));
+        }
+
+        // ------------------------------------------------------------------
+        //  autostart (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
+        // ------------------------------------------------------------------
+        public const string RunKeyPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        public const string RunValueName = "KeyFlowPrototype";
+
+        public static string AutostartCommand()
+        {
+            string exe = Path.Combine(AppDir, "KeyFlow.exe");
+            return "\"" + exe + "\" --silent";
+        }
+
+        public static bool IsAutostartEnabled()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
+                {
+                    if (k == null) return false;
+                    return k.GetValue(RunValueName) != null;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool SetAutostart(bool enabled)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                {
+                    if (k == null) return false;
+                    if (enabled) k.SetValue(RunValueName, AutostartCommand(), RegistryValueKind.String);
+                    else k.DeleteValue(RunValueName, false);
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+    }
+}

@@ -1,0 +1,776 @@
+// KeyboardPipeline.cs -- WH_KEYBOARD_LL hook, per-window word buffer, evaluation and
+// (in active mode only) correction.  Monitor mode NEVER calls into the corrector.
+//
+// v0.3: double Left Shift is a LAYOUT TOGGLE for the last typed segment, usable at any
+// moment: it converts the current (incomplete) buffer if there is one, otherwise the
+// last completed "word + separator" segment. Forced conversion to LayoutMap.Other(),
+// no statistics involved. Auto-correction on a terminator updates that segment, so the
+// gesture exactly reverts the user's original text.
+//
+// The key handling logic is isolated in HandleKeyDown()/HandleKeyUp() so --selftest can
+// drive it with synthetic key events: no hook is installed and no input is synthesized.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace KeyFlow
+{
+    public sealed class KeyboardPipeline : IDisposable
+    {
+        private readonly AppConfig _config;
+        private readonly Detector _detector;
+        private readonly ITextCorrector _corrector;
+        private readonly Func<long> _clock;
+        private readonly LastSegmentManager _segment = new LastSegmentManager();
+        private readonly DoubleShiftDetector _doubleShift;
+        private readonly GameDetector _game;
+        private readonly WordBuffer _buffer = new WordBuffer();
+        private readonly Dictionary<uint, string> _processNames = new Dictionary<uint, string>();
+        private readonly IKeyboardHook _hookHost;
+        private bool _gameInFocus;
+        private long _lastHookStateChangeMs;
+        private string _lastGameProcess;
+        private IntPtr _lastForeground = IntPtr.Zero;
+        private string _lastExternalProcess;
+        private bool _mouseWasDown;
+        private bool _disposed;
+
+        // the toggle runs on RELEASE of the second Left Shift: while Shift is physically
+        // held, synthetic Backspace could be delivered as Shift+Backspace by some apps.
+        private bool _pendingToggle;
+        private IntPtr _pendingToggleHwnd;
+        private string _pendingToggleProcess;
+
+        public long Decisions;
+        public long Corrections;
+        public long Suppressed;
+        public long Toggles;
+
+        public KeyboardPipeline(AppConfig config, Detector detector)
+            : this(config, detector, new Win32Corrector(), null, null, null)
+        {
+        }
+
+        public KeyboardPipeline(AppConfig config, Detector detector, ITextCorrector corrector)
+            : this(config, detector, corrector, null, null, null)
+        {
+        }
+
+        public KeyboardPipeline(AppConfig config, Detector detector, ITextCorrector corrector,
+                                Func<long> clock, GameDetector game)
+            : this(config, detector, corrector, clock, game, null)
+        {
+        }
+
+        public KeyboardPipeline(AppConfig config, Detector detector, ITextCorrector corrector,
+                                Func<long> clock, GameDetector game, IKeyboardHook hook)
+        {
+            if (config == null) throw new ArgumentNullException("config");
+            if (detector == null) throw new ArgumentNullException("detector");
+            _config = config;
+            _detector = detector;
+            _corrector = corrector ?? new Win32Corrector();
+            _clock = clock != null ? clock : new Func<long>(SystemClock);
+            _doubleShift = new DoubleShiftDetector(config.DoubleShiftWindowMs);
+            _game = game != null ? game : new GameDetector(config, new Win32WindowProbe());
+            _hookHost = hook != null ? hook : new Win32KeyboardHook(new Native.LowLevelKeyboardProc(HookProc));
+            ApplyRuntimeConfig();
+        }
+
+        private static long SystemClock()
+        {
+            return (long)Environment.TickCount;
+        }
+
+        public long Now()
+        {
+            return _clock();
+        }
+
+        public bool Installed { get { return _hookHost.Installed; } }
+        public bool HookInstalled { get { return _hookHost.Installed; } }
+        public bool ManualPaused { get { return _config.ManualPaused; } }
+        public bool GameInFocus { get { return _gameInFocus; } }
+        public AppConfig Config { get { return _config; } }
+        public LastSegmentManager Segment { get { return _segment; } }
+        public DoubleShiftDetector DoubleShift { get { return _doubleShift; } }
+        public GameDetector Games { get { return _game; } }
+        public string CurrentBuffer { get { return _buffer.Text; } }
+        public string CurrentBufferLayout { get { return _buffer.StartLayout; } }
+        public string LastExternalProcessName { get { return _lastExternalProcess; } }
+
+        /// <summary>True when the double Shift / Ctrl+Shift+F11 action has something to convert right now.</summary>
+        public bool CanConvertLastSegment
+        {
+            get
+            {
+                if (!_config.Enabled || !_config.DoubleShiftConvertEnabled) return false;
+                if (!_buffer.IsEmpty)
+                    return LayoutMap.LetterCount(_buffer.Text, _buffer.StartLayout ?? LayoutMap.Unknown) > 0;
+                LastSegmentRecord seg = _segment.Peek(Native.GetForegroundWindow(), Now());
+                return seg != null && LayoutMap.LetterCount(seg.Text, seg.Layout) > 0;
+            }
+        }
+
+        public void ApplyRuntimeConfig()
+        {
+            _segment.Enabled = _config.DoubleShiftConvertEnabled;
+            _segment.TimeoutMs = _config.SegmentConvertTimeoutMs;
+            _doubleShift.WindowMs = _config.DoubleShiftWindowMs;
+
+            // if game-suspension was switched off while the hook is unloaded, bring it back
+            if (!_config.PauseHookInGames && _gameInFocus)
+            {
+                _gameInFocus = false;
+                _lastHookStateChangeMs = Now();
+                if (_config.Enabled && !_config.ManualPaused) _hookHost.Install();
+                Logger.Write("hook resumed: pauseHookInGames is disabled in settings");
+            }
+        }
+
+        public bool Install()
+        {
+            if (!_config.Enabled)
+            {
+                _hookHost.Uninstall();
+                return true;
+            }
+            if (_config.ManualPaused)
+            {
+                _hookHost.Uninstall();
+                Logger.Write("hook not installed: manual pause is on (tray 'Resume KeyFlow')");
+                return true;
+            }
+            IntPtr fg = Native.GetForegroundWindow();
+            string proc, reason;
+            if (IsGameForeground(fg, null, out proc, out reason))
+            {
+                _gameInFocus = true;
+                _lastGameProcess = proc;
+                _lastHookStateChangeMs = Now();
+                _hookHost.Uninstall();
+                _buffer.Reset();
+                _segment.Invalidate();
+                _doubleShift.Reset();
+                _pendingToggle = false;
+                Logger.Write("hook suspended: game app=" + (proc == null ? "?" : proc) + " reason=" + reason
+                             + " (no global hook is installed while a game is in focus)");
+                return true;
+            }
+            _gameInFocus = false;
+            bool ok = _hookHost.Install();
+            if (!ok)
+            {
+                Logger.Write("ERROR SetWindowsHookEx(WH_KEYBOARD_LL) failed, GetLastError=" + Native.LastError());
+                return false;
+            }
+            Logger.Write("hook installed (WH_KEYBOARD_LL), mode=" + _config.Mode
+                         + ", doubleShiftConvert=" + _config.DoubleShiftConvertEnabled
+                         + ", gameAutoDetect=" + _config.GameAutoDetect
+                         + ", pauseHookInGames=" + _config.PauseHookInGames);
+            return true;
+        }
+
+        public void Uninstall()
+        {
+            bool wasInstalled = _hookHost.Installed;
+            _hookHost.Uninstall();
+            _gameInFocus = false;
+            _lastHookStateChangeMs = 0;
+            _buffer.Reset();
+            _segment.Invalidate();
+            _doubleShift.Reset();
+            _pendingToggle = false;
+            if (wasInstalled) Logger.Write("hook uninstalled");
+        }
+
+        /// <summary>Tray pause: fully unload the hook while the process stays alive.</summary>
+        public void SetManualPause(bool paused)
+        {
+            if (_config.ManualPaused == paused) return;
+            _config.ManualPaused = paused;
+            _buffer.Reset();
+            _segment.Invalidate();
+            _doubleShift.Reset();
+            _pendingToggle = false;
+            if (paused)
+            {
+                bool was = _hookHost.Installed;
+                _hookHost.Uninstall();
+                _gameInFocus = false;
+                _lastHookStateChangeMs = Now();
+                Logger.Write("hook suspended manually (tray pause)" + (was ? "" : " [was already unloaded]"));
+            }
+            else
+            {
+                Logger.Write("hook resume requested manually (tray)");
+                Install();
+            }
+        }
+
+        internal bool EvaluateForegroundForTest(IntPtr hwnd, string processName)
+        {
+            return EvaluateForeground(hwnd, processName);
+        }
+
+        /// <summary>Polling-timer entry point: fully unload the hook while a game is in
+        /// focus and put it back when the game loses focus. Rate-limited by
+        /// pauseHookInGamesPollMs to avoid install/uninstall flicker.</summary>
+        private bool EvaluateForeground(IntPtr hwnd, string processOverride)
+        {
+            if (!_config.Enabled) return false;
+            if (_config.ManualPaused) return false;
+
+            if (!_config.PauseHookInGames)
+            {
+                if (!_gameInFocus) return false;
+                _gameInFocus = false;
+                _lastHookStateChangeMs = Now();
+                if (!_hookHost.Installed) _hookHost.Install();
+                Logger.Write("hook resumed: pauseHookInGames is disabled");
+                return true;
+            }
+
+            string proc, reason;
+            bool game = IsGameForeground(hwnd, processOverride, out proc, out reason);
+            if (game == _gameInFocus) return false;
+
+            long now = Now();
+            long poll = _config.PauseHookInGamesPollMs;
+            if (poll < 100) poll = 100;
+            if (_lastHookStateChangeMs != 0 && now - _lastHookStateChangeMs < poll) return false;
+
+            _gameInFocus = game;
+            _lastHookStateChangeMs = now;
+            if (game)
+            {
+                _lastGameProcess = proc;
+                bool wasInstalled = _hookHost.Installed;
+                if (wasInstalled) _hookHost.Uninstall();
+                _buffer.Reset();
+                _segment.Invalidate();
+                _doubleShift.Reset();
+                _pendingToggle = false;
+                Logger.Write("hook suspended: game app=" + (proc == null ? "?" : proc) + " reason=" + reason
+                             + (wasInstalled ? "" : " [hook was already unloaded]"));
+            }
+            else
+            {
+                if (!_hookHost.Installed) _hookHost.Install();
+                Logger.Write("hook resumed: game no longer in focus (was "
+                             + (_lastGameProcess == null ? "?" : _lastGameProcess) + ")");
+                _lastGameProcess = null;
+            }
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Uninstall();
+        }
+
+        // ------------------------------------------------------------------
+        private IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode < 0) return Native.CallNextHookEx(_hookHost.Handle, nCode, wParam, lParam);
+            try
+            {
+                Native.KBDLLHOOKSTRUCT ks = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                if ((ks.flags & (Native.LLKHF_INJECTED | Native.LLKHF_LOWER_IL_INJECTED)) != 0)
+                    return Native.CallNextHookEx(_hookHost.Handle, nCode, wParam, lParam);
+
+                int msg = wParam.ToInt32();
+                int vk = (int)ks.vkCode;
+                long now = Now();
+
+                if (msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP)
+                {
+                    HandleKeyUp(vk, now);
+                    return Native.CallNextHookEx(_hookHost.Handle, nCode, wParam, lParam);
+                }
+                if (msg != Native.WM_KEYDOWN && msg != Native.WM_SYSKEYDOWN)
+                    return Native.CallNextHookEx(_hookHost.Handle, nCode, wParam, lParam);
+
+                IntPtr fg = Native.GetForegroundWindow();
+                string layout = LayoutMap.LayoutForWindow(fg);
+                bool ctrl = IsAnyDown(Native.VK_CONTROL, Native.VK_LCONTROL, Native.VK_RCONTROL);
+                bool alt = IsAnyDown(Native.VK_MENU, Native.VK_LMENU, Native.VK_RMENU);
+                bool win = IsAnyDown(Native.VK_LWIN, Native.VK_RWIN);
+                bool rshift = IsAnyDown(Native.VK_RSHIFT);
+                bool shortcut = ctrl || alt || win;
+                bool otherModifierHeld = shortcut || rshift;
+                bool shift = IsAnyDown(Native.VK_SHIFT, Native.VK_LSHIFT, Native.VK_RSHIFT);
+                bool caps = Native.IsToggled(Native.VK_CAPITAL);
+
+                bool suppress = HandleKeyDown(vk, shift, caps, layout, fg, shortcut, null, otherModifierHeld, now);
+                if (suppress) return (IntPtr)1;
+                return Native.CallNextHookEx(_hookHost.Handle, nCode, wParam, lParam);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("hook", ex);
+                return Native.CallNextHookEx(_hookHost.Handle, nCode, wParam, lParam);
+            }
+        }
+
+        /// <summary>Test/script friendly overload (uses the pipeline clock, shortcuts count as "other modifier held").</summary>
+        internal bool HandleKeyDown(int vk, bool shift, bool caps, string layout, IntPtr hwnd, bool shortcutHeld, string processOverride)
+        {
+            return HandleKeyDown(vk, shift, caps, layout, hwnd, shortcutHeld, processOverride, shortcutHeld, Now());
+        }
+
+        /// <summary>Key-down handling. Returns true when the original key must be suppressed.</summary>
+        internal bool HandleKeyDown(int vk, bool shift, bool caps, string layout, IntPtr hwnd,
+                                    bool shortcutHeld, string processOverride,
+                                    bool otherModifierHeld, long nowMs)
+        {
+            // (1) double Left Shift => layout toggle of the last segment (runs on key-up)
+            if (_config.DoubleShiftConvertEnabled && _doubleShift.OnKeyDown(vk, nowMs, otherModifierHeld))
+            {
+                _pendingToggle = true;
+                _pendingToggleHwnd = hwnd;
+                _pendingToggleProcess = processOverride;
+                return false;
+            }
+            if (IsModifierKey(vk)) return false;
+
+            // (2) invalidate the remembered segment only when the caret/context moves
+            if (shortcutHeld)
+            {
+                _buffer.Reset();
+                _segment.Invalidate();
+                return false;
+            }
+            if (vk == Native.VK_ESCAPE || IsNavigationKey(vk))
+            {
+                _buffer.Reset();
+                _segment.Invalidate();
+                return false;
+            }
+            if (vk == Native.VK_BACK)
+            {
+                _buffer.Backspace();
+                _segment.Invalidate();
+                return false;
+            }
+
+            if (!_config.Enabled)
+            {
+                _buffer.Reset();
+                return false;
+            }
+            if (hwnd == IntPtr.Zero || layout == LayoutMap.Unknown)
+            {
+                _buffer.Reset();
+                return false;
+            }
+            if (IsGameForeground(hwnd, processOverride))
+            {
+                _buffer.Reset();
+                return false;
+            }
+            if (IsSelfOrExcluded(hwnd, processOverride))
+            {
+                _buffer.Reset();
+                return false;
+            }
+
+            if (vk == Native.VK_SPACE || vk == Native.VK_RETURN || vk == Native.VK_TAB)
+            {
+                if (!_buffer.IsEmpty)
+                {
+                    string separator = vk == Native.VK_SPACE ? " " : (vk == Native.VK_RETURN ? "\r" : "\t");
+                    EvaluateAndMaybeCorrect(layout, '\0', false, hwnd, processOverride, separator);
+                }
+                _buffer.Reset();
+                return false;
+            }
+
+            char ch = LayoutMap.CharForVk(vk, shift, caps, layout);
+            if (ch == '\0')
+            {
+                _buffer.Reset(); // unmodelled key (F-key, numpad, IME, ...)
+                return false;
+            }
+            if (char.IsLetter(ch) || char.IsDigit(ch))
+            {
+                _buffer.Append(ch, layout);
+                return false;
+            }
+
+            // punctuation
+            if (!_buffer.IsEmpty)
+            {
+                // optional soft terminator, evaluated together with the word so that e.g.
+                // an EN-layout '&' typed for a RU '?' is converted too
+                if (_config.EvaluateOnPunctuation)
+                {
+                    bool suppressed = EvaluateAndMaybeCorrect(layout, ch, true, hwnd, processOverride, "");
+                    _buffer.Reset();
+                    return suppressed;
+                }
+                _buffer.Reset();
+                return false;
+            }
+            // Empty buffer: remember the single punctuation sign as the last segment so
+            // the double-Shift gesture can toggle it later ("&" in EN <-> "?" in RU).
+            _segment.Record(hwnd, ch.ToString(), layout, "", Now());
+            return false;
+        }
+
+        /// <summary>Feed a key-up event; releasing the second Left Shift runs the toggle.</summary>
+        internal void HandleKeyUp(int vk, long nowMs)
+        {
+            _doubleShift.OnKeyUp(vk);
+            if (vk == Native.VK_LSHIFT && _pendingToggle)
+            {
+                _pendingToggle = false;
+                ToggleLastSegment(_pendingToggleHwnd, _pendingToggleProcess);
+            }
+        }
+
+        /// <summary>Evaluate the buffered word on a terminator, apply a confident correction in
+        /// active mode, and remember the resulting segment for the double-Shift toggle.
+        /// Returns true when the original punctuation keystroke must be suppressed.</summary>
+        private bool EvaluateAndMaybeCorrect(string layout, char punctuation, bool hasPunctuation,
+                                            IntPtr hwnd, string processOverride, string separator)
+        {
+            if (!_buffer.CanConvert)
+            {
+                // Defensive: the buffer was dropped (overflow) or is otherwise not
+                // convertible. Record whatever remains so the toggle does not silently
+                // lose the last text segment.
+                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout ?? layout, separator, Now());
+                return false;
+            }
+            if (_buffer.StartLayout != null && _buffer.StartLayout != layout)
+            {
+                Logger.Write("reset: active layout changed mid-word (" + _buffer.StartLayout + " -> " + layout + ")");
+                // Still record the text with the layout it was actually typed in.
+                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout, separator, Now());
+                return false;
+            }
+
+            string typed = hasPunctuation ? _buffer.Text + punctuation : _buffer.Text;
+            Decision d = _detector.Decide(typed, layout);
+            Decisions++;
+            string proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
+            string baseInfo = "app=" + (proc == null ? "?" : proc) + " layout=" + layout
+                            + " typed=" + Quote(typed) + " diff=" + d.Diff.ToString("0.00")
+                            + " letters=" + d.Letters + " reason=" + d.Reason;
+
+            string finalText = typed;
+            string finalLayout = layout;
+
+            bool active = _config.Mode == AppConfig.ModeActive;
+            if (!active)
+            {
+                if (_config.LogDecisions)
+                    Logger.Write("monitor " + baseInfo + " action=" + (d.Convert ? "would-convert -> " + Quote(d.Converted) : "keep"));
+            }
+            else if (!d.Convert)
+            {
+                if (_config.LogDecisions) Logger.Write("active " + baseInfo + " action=keep");
+            }
+            else if (typed.Length > _config.MaxAutoRetypeLength)
+            {
+                if (_config.LogDecisions)
+                    Logger.Write("active " + baseInfo + " action=skip-too-long (" + typed.Length + " > " + _config.MaxAutoRetypeLength + ")");
+            }
+            else
+            {
+                // The application currently holds _buffer.Text (the punctuation keystroke has
+                // not reached it yet). Replace that prefix with the fully converted text.
+                int backspaces = _buffer.Length;
+                _corrector.Retype(backspaces, d.Converted, d.TargetLayout);
+                Corrections++;
+                finalText = d.Converted;
+                finalLayout = d.TargetLayout;
+                Logger.Write("active " + baseInfo + " action=convert -> " + Quote(d.Converted)
+                             + " backspaces=" + backspaces + " targetLayout=" + d.TargetLayout);
+            }
+
+            // Remember what is now in the document: this is what the double-Shift toggle
+            // will convert (and exactly revert) later.  Works in monitor mode too.
+            _segment.Record(hwnd, finalText, finalLayout, separator, Now());
+            return hasPunctuation;
+        }
+
+        // ------------------------------------------------------------------
+        //  double Left Shift / Ctrl+Shift+F11 / tray: layout toggle of last segment
+        // ------------------------------------------------------------------
+        public bool ConvertLastWord()
+        {
+            return ToggleLastSegment(Native.GetForegroundWindow(), null);
+        }
+
+        internal bool ToggleLastSegment(IntPtr hwnd, string processOverride)
+        {
+            if (!_config.Enabled || !_config.DoubleShiftConvertEnabled)
+            {
+                Logger.Write("double-shift ignored: feature disabled");
+                return false;
+            }
+            if (hwnd == IntPtr.Zero) return false;
+            if (IsGameForeground(hwnd, processOverride))
+            {
+                Logger.Write("double-shift ignored: game window");
+                return false;
+            }
+
+            // (a) current, still incomplete word
+            if (!_buffer.IsEmpty)
+            {
+                string layout = _buffer.StartLayout;
+                if (layout == null || layout == LayoutMap.Unknown) layout = LayoutMap.ActiveLayout();
+                if (layout == LayoutMap.Unknown || layout == null)
+                {
+                    Logger.Write("double-shift no-op: unknown layout for the current buffer");
+                    return false;
+                }
+                string text = _buffer.Text;
+                string target = LayoutMap.Other(layout);
+                string converted = LayoutMap.Convert(text, layout, target);
+                if (target == LayoutMap.Unknown || string.Equals(target, layout, StringComparison.Ordinal))
+                {
+                    Logger.Write("double-shift no-op: no other layout for '" + layout + "'");
+                    return false;
+                }
+                if (converted == text)
+                {
+                    Logger.Write("double-shift no-op (buffer): conversion does not change the text "
+                                 + Quote(text) + " in " + layout + " -> " + target
+                                 + " (e.g. digits are layout-independent)");
+                    return false;
+                }
+                if (text.Length > _config.MaxAutoRetypeLength)
+                {
+                    Logger.Write("double-shift no-op: buffer longer than maxAutoRetypeLength");
+                    return false;
+                }
+                if (_config.Mode != AppConfig.ModeActive)
+                {
+                    Logger.Write("monitor double-shift: buffer " + Quote(text) + " layout=" + layout
+                                 + " would-convert -> " + Quote(converted) + " target=" + target);
+                    return false;
+                }
+                int backspaces = text.Length;
+                _corrector.Retype(backspaces, converted, target);
+                _buffer.SetText(converted, target);
+                Toggles++;
+                Logger.Write("double-shift toggle (buffer): layout=" + layout + " -> " + target
+                             + " " + Quote(text) + " -> " + Quote(converted) + " backspaces=" + backspaces);
+                return true;
+            }
+
+            // (b) last completed segment (word + separator)
+            long now = Now();
+            string why;
+            LastSegmentRecord seg = _segment.PeekEx(hwnd, now, out why);
+            if (seg == null)
+            {
+                Logger.Write("double-shift no-op: empty buffer and no usable last segment: " + why
+                             + " (hwnd=" + hwnd.ToInt64().ToString("X") + ")");
+                return false;
+            }
+            string segLayout = seg.Layout;
+            string segTarget = LayoutMap.Other(segLayout);
+            string segText = seg.Text == null ? "" : seg.Text;
+            string segSeparator = seg.Separator == null ? "" : seg.Separator;
+            string segConverted = LayoutMap.Convert(segText, segLayout, segTarget);
+            if (segTarget == LayoutMap.Unknown || string.Equals(segTarget, segLayout, StringComparison.Ordinal))
+            {
+                Logger.Write("double-shift no-op: no other layout for '" + segLayout + "'");
+                return false;
+            }
+            if (segConverted == segText)
+            {
+                Logger.Write("double-shift no-op (segment): conversion does not change the text "
+                             + Quote(segText) + " in " + segLayout + " -> " + segTarget
+                             + " (e.g. digits/punctuation shared by both layouts)");
+                return false;
+            }
+            if (segText.Length > _config.MaxAutoRetypeLength)
+            {
+                Logger.Write("double-shift no-op: segment longer than maxAutoRetypeLength");
+                return false;
+            }
+
+            string before = segText + segSeparator;
+            string after = segConverted + segSeparator;
+            int segBackspaces = segText.Length + segSeparator.Length;
+
+            if (_config.Mode != AppConfig.ModeActive)
+            {
+                Logger.Write("monitor double-shift: segment " + Quote(before) + " layout=" + segLayout
+                             + " would-convert -> " + Quote(after) + " target=" + segTarget
+                             + " backspaces=" + segBackspaces);
+                return false;
+            }
+
+            _corrector.Retype(segBackspaces, after, segTarget);
+            _segment.UpdateConverted(segConverted, segTarget, now);
+            _buffer.Reset();
+            Toggles++;
+            Logger.Write("double-shift toggle (segment): layout=" + segLayout + " -> " + segTarget
+                         + " " + Quote(before) + " -> " + Quote(after) + " backspaces=" + segBackspaces);
+            return true;
+        }
+
+        public string ConvertSelection()
+        {
+            if (!HotkeysAllowed()) return null;
+            IntPtr fg = Native.GetForegroundWindow();
+            if (IsGameForeground(fg, null)) return null;
+            string layout = LayoutMap.ActiveLayout();
+            if (layout == LayoutMap.Unknown) return null;
+            string error;
+            string converted = _corrector.ConvertSelection(layout, out error);
+            if (converted == null)
+            {
+                Logger.Write("hotkey convert-selection failed: " + error);
+                return null;
+            }
+            _buffer.Reset();
+            return converted;
+        }
+
+        private bool HotkeysAllowed()
+        {
+            if (!_config.Enabled || !_config.HotkeysEnabled) return false;
+            if (_config.Mode == AppConfig.ModeActive) return true;
+            return _config.AllowHotkeysInMonitor;
+        }
+
+        // ------------------------------------------------------------------
+        //  game detection (v0.2, unchanged)
+        // ------------------------------------------------------------------
+        private bool IsGameForeground(IntPtr hwnd, string processOverride)
+        {
+            string proc, reason;
+            return IsGameForeground(hwnd, processOverride, out proc, out reason);
+        }
+
+        private bool IsGameForeground(IntPtr hwnd, string processOverride, out string proc, out string reason)
+        {
+            proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
+            reason = null;
+            if (!_config.GameAutoDetect || proc == null) return false;
+            if (!_game.IsGame(hwnd, proc, out reason)) return false;
+            if (_game.ShouldLogOnce(proc))
+            {
+                Logger.Write("game detected: app=" + proc + " reason=" + reason
+                             + " -> auto-correction skipped for this app");
+            }
+            return true;
+        }
+
+        // ------------------------------------------------------------------
+        //  focus / mouse tracking (timer driven; avoids a second global hook)
+        // ------------------------------------------------------------------
+        public void CheckFocusAndMouse()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg != _lastForeground)
+                {
+                    _lastForeground = fg;
+                    NotifyFocusChanged();
+                    string proc = ProcessNameForWindow(fg);
+                    if (proc != null && !string.Equals(proc, Process.GetCurrentProcess().ProcessName + ".exe", StringComparison.OrdinalIgnoreCase))
+                        _lastExternalProcess = proc;
+                }
+                bool down = Native.IsDown(0x01) || Native.IsDown(0x02) || Native.IsDown(0x04); // L/R/M button
+                if (down && !_mouseWasDown) NotifyMouseClick();
+                _mouseWasDown = down;
+
+                // v0.5: fully unload the hook while a game is in focus (rate-limited)
+                EvaluateForeground(fg, null);
+            }
+            catch (Exception ex) { Logger.Error("focus-check", ex); }
+        }
+
+        /// <summary>Context changed (focus): the remembered segment is no longer convertible.</summary>
+        internal void NotifyFocusChanged()
+        {
+            _processNames.Clear();
+            _buffer.Reset();
+            _segment.Invalidate();
+            _pendingToggle = false;
+        }
+
+        /// <summary>Mouse click may have moved the caret: invalidate the remembered segment.</summary>
+        internal void NotifyMouseClick()
+        {
+            _buffer.Reset();
+            _segment.Invalidate();
+            _pendingToggle = false;
+        }
+
+        internal LastSegmentRecord PeekSegment(IntPtr hwnd, long nowMs)
+        {
+            return _segment.Peek(hwnd, nowMs);
+        }
+
+        // ------------------------------------------------------------------
+        private bool IsSelfOrExcluded(IntPtr hwnd, string processOverride)
+        {
+            string proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
+            if (proc == null) return false;
+            if (string.Equals(proc, Process.GetCurrentProcess().ProcessName + ".exe", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return _config.IsExcluded(proc);
+        }
+
+        private string ProcessNameForWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return null;
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == 0) return null;
+            string name;
+            if (_processNames.TryGetValue(pid, out name)) return name;
+            try
+            {
+                using (Process p = Process.GetProcessById((int)pid))
+                {
+                    name = p.ProcessName + ".exe";
+                }
+            }
+            catch { name = null; }
+            if (name != null && _processNames.Count < 512) _processNames[pid] = name;
+            return name;
+        }
+
+        private static bool IsModifierKey(int vk)
+        {
+            return vk == Native.VK_SHIFT || vk == Native.VK_LSHIFT || vk == Native.VK_RSHIFT ||
+                   vk == Native.VK_CONTROL || vk == Native.VK_LCONTROL || vk == Native.VK_RCONTROL ||
+                   vk == Native.VK_MENU || vk == Native.VK_LMENU || vk == Native.VK_RMENU ||
+                   vk == Native.VK_LWIN || vk == Native.VK_RWIN || vk == Native.VK_CAPITAL;
+        }
+
+        private static bool IsNavigationKey(int vk)
+        {
+            return vk == Native.VK_LEFT || vk == Native.VK_RIGHT || vk == Native.VK_UP || vk == Native.VK_DOWN ||
+                   vk == Native.VK_HOME || vk == Native.VK_END || vk == Native.VK_PRIOR || vk == Native.VK_NEXT ||
+                   vk == Native.VK_INSERT || vk == Native.VK_DELETE;
+        }
+
+        private static bool IsAnyDown(params int[] keys)
+        {
+            for (int i = 0; i < keys.Length; i++)
+                if (Native.IsDown(keys[i])) return true;
+            return false;
+        }
+
+        private static string Quote(string s)
+        {
+            return "\"" + (s == null ? "" : s) + "\"";
+        }
+    }
+}

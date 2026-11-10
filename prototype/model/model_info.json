@@ -1,0 +1,30 @@
+{
+  "created_utc": "2026-11-04T17:42:31Z",
+  "generator": "tools/model/train.py",
+  "source": "hermitdave/FrequencyWords (content/2018, 50k lists), derived from OpenSubtitles",
+  "source_urls": [
+    "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/ru/ru_50k.txt",
+    "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_50k.txt"
+  ],
+  "words_top": 30000,
+  "languages": {
+    "ru": {
+      "alphabet": "^$абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+      "alphabet_size_with_boundaries": 35,
+      "unique_trigrams": 9002,
+      "unique_bigrams": 921,
+      "word_dictionary_entries": 30000,
+      "training_tokens": 786848938,
+      "word_count_sum": 142841994
+    },
+    "en": {
+      "alphabet": "^$abcdefghijklmnopqrstuvwxyz",
+      "alphabet_size_with_boundaries": 28,
+      "unique_trigrams": 7706,
+      "unique_bigrams": 661,
+      "word_dictionary_entries": 30000,
+      "training_tokens": 3355730959,
+      "word_count_sum": 683090613
+    }
+  }
+}

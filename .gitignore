@@ -1,0 +1,21 @@
+# ---- build artifacts ----
+prototype/bin/
+dist/
+*.exe
+*.pdb
+*.obj
+
+# ---- generated model binary (plain); the compressed model IS tracked ----
+prototype/model/model.bin
+
+# ---- downloaded word-frequency lists (regenerate: tools/model/train.py) ----
+tools/model/cache/
+
+# ---- misc ----
+__pycache__/
+*.pyc
+*.log
+*.bak
+*.tmp
+Thumbs.db
+desktop.ini

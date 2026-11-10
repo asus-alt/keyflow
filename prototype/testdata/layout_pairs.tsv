@@ -1,0 +1,87 @@
+﻿en	ru	note
+`	ё	physical key
+~	Ё	physical key
+@	"	physical key
+#	№	physical key
+$	;	physical key
+^	:	physical key
+&	?	physical key
+q	й	physical key
+w	ц	physical key
+e	у	physical key
+r	к	physical key
+t	е	physical key
+y	н	physical key
+u	г	physical key
+i	ш	physical key
+o	щ	physical key
+p	з	physical key
+[	х	physical key
+]	ъ	physical key
+a	ф	physical key
+s	ы	physical key
+d	в	physical key
+f	а	physical key
+g	п	physical key
+h	р	physical key
+j	о	physical key
+k	л	physical key
+l	д	physical key
+;	ж	physical key
+'	э	physical key
+z	я	physical key
+x	ч	physical key
+c	с	physical key
+v	м	physical key
+b	и	physical key
+n	т	physical key
+m	ь	physical key
+,	б	physical key
+.	ю	physical key
+/	.	physical key
+{	Х	physical key
+}	Ъ	physical key
+|	/	physical key
+:	Ж	physical key
+"	Э	physical key
+<	Б	physical key
+>	Ю	physical key
+?	,	physical key
+Q	Й	physical key
+W	Ц	physical key
+E	У	physical key
+R	К	physical key
+T	Е	physical key
+Y	Н	physical key
+U	Г	physical key
+I	Ш	physical key
+O	Щ	physical key
+P	З	physical key
+A	Ф	physical key
+S	Ы	physical key
+D	В	physical key
+F	А	physical key
+G	П	physical key
+H	Р	physical key
+J	О	physical key
+K	Л	physical key
+L	Д	physical key
+Z	Я	physical key
+X	Ч	physical key
+C	С	physical key
+V	М	physical key
+B	И	physical key
+N	Т	physical key
+M	Ь	physical key
+ghbdtn	привет	word
+Ghbdtn	Привет	word, capitalised
+rjvfylf	команда	word
+ghbdtn? vbh	привет, мир	punctuation via shift+/
+vbh	мир	word
+z yt pyf.	я не знаю	sentence fragment
+Fktrcfylh	Александр	name
+qwerty	йцукен	keyboard row
+[email protected]	хуьфшд зкщеусеувъ	shifted @ becomes a quote
+{}|<>	ХЪ/БЮ	shifted brackets and slash
+~@#$^&	Ё"№;:?	shifted digit row
+1234567890	1234567890	identity digits
