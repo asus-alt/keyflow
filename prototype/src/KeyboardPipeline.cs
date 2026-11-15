@@ -50,6 +50,11 @@ namespace KeyFlow
         /// <summary>v0.8: window in which undoing an auto-correction teaches the word.</summary>
         public const long LearnWindowMs = 10000;
 
+        /// <summary>How long a leading symbol (e.g. '>') stays attached to the word typed after it.
+        /// Generous on purpose: people type the first key, then think, then continue
+        /// (and a deliberate quote typed long before a new word must not be grabbed).</summary>
+        public const long LeadWindowMs = 5000;
+
         public long Decisions;
         public long Corrections;
         public long Suppressed;
@@ -576,7 +581,7 @@ namespace KeyFlow
             if (text.Length == 0 || text.Length > 6) return "";
             if (HasLetters(text)) return "";
             if (seg.TimestampMs > _buffer.StartedMs) return "";
-            if (_buffer.StartedMs - seg.TimestampMs > 1500) return "";
+            if (_buffer.StartedMs - seg.TimestampMs > LeadWindowMs) return "";
             leadLayout = seg.Layout;
             return text;
         }

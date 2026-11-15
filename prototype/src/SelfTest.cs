@@ -994,10 +994,22 @@ namespace KeyFlow
             KeyboardPipeline pipeStale = new KeyboardPipeline(pipeCfg, pipeDetector, recStale,
                 new Func<long>(delegate { return fakeTime; }), null);
             pipeStale.HandleKeyDown(Native.VK_OEM_7, true, false, "en", fakeHwnd, false, null);
-            fakeTime += 1700;
+            fakeTime += 6200;
             FeedLetters(pipeStale, "ghbdtn", "en", fakeHwnd, null);
             pipeStale.ToggleLastSegment(fakeHwnd, null);
             CheckPlan(recStale, 0, 6, convertedWord, "ru", "stale leading punctuation is not included");
+
+            // slow typing: first key, a couple of seconds of thinking, then the rest of the word
+            long slowTime = 700000;
+            RecordingCorrector recSlow = new RecordingCorrector();
+            KeyboardPipeline pipeSlow = new KeyboardPipeline(pipeCfg, pipeDetector, recSlow,
+                new Func<long>(delegate { return slowTime; }), null);
+            pipeSlow.HandleKeyDown(Native.VK_OEM_PERIOD, true, false, "en", fakeHwnd, false, null);
+            slowTime += 2500;
+            FeedLetters(pipeSlow, "kf", "en", fakeHwnd, null);
+            pipeSlow.ToggleLastSegment(fakeHwnd, null);
+            CheckPlan(recSlow, 0, 3, LayoutMap.Convert(">kf", "en", "ru"), "ru",
+                      "slow typing: the leading '>' still belongs to the word");
 
             // a lone punctuation sign is still toggle-able on its own
             RecordingCorrector recSolo = new RecordingCorrector();
