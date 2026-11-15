@@ -3,6 +3,11 @@
 // learningEnabled. Schema version 3 (v0.3): double Left Shift is a layout toggle for
 // the last segment. Old v2 keys (undoEnabled / undoDoubleShiftWindowMs / undoTimeoutMs)
 // are still READ for migration but never written again.
+//
+// Schema version 7 (v0.9): UI Automation context gating -- uiaEnabled (true),
+// uiaGating ("password" | "full" | "off") and uiaTimeoutMs (80). The v6 -> v7
+// migration only adds defaults; uiaGating="password" with UIA unavailable keeps
+// the exact 0.8.1 behavior (see UiaContext.cs).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -15,7 +20,17 @@ namespace KeyFlow
     {
         public const string ModeMonitor = "monitor";
         public const string ModeActive = "active";
-        public const int SchemaVersion = 6;
+        public const int SchemaVersion = 7;
+
+        // ---- v0.9: UI Automation context gating (see UiaContext.cs) ----
+        /// <summary>uiaGating=password: only password fields are protected.</summary>
+        public const string UiaGatingPassword = "password";
+        /// <summary>uiaGating=full: additionally no conversion in non-editable controls.</summary>
+        public const string UiaGatingFull = "full";
+        /// <summary>uiaGating=off: the probe is never called at all.</summary>
+        public const string UiaGatingOff = "off";
+        /// <summary>Default hard timeout for one UI Automation query (ms).</summary>
+        public const int DefaultUiaTimeoutMs = 80;
 
         public int Version = SchemaVersion;
         /// <summary>True when the loaded file used an older schema and should be re-saved.</summary>
@@ -43,6 +58,14 @@ namespace KeyFlow
         /// <summary>Words learned automatically when the user undoes an auto-correction.</summary>
         public List<string> LearnedWords = new List<string>();
         public bool LearningEnabled = true;
+
+        // ---- v0.9: UI Automation context gating ----
+        /// <summary>Master switch for the UI Automation context probe.</summary>
+        public bool UiaEnabled = true;
+        /// <summary>"password" (default), "full" (also non-editable controls) or "off".</summary>
+        public string UiaGating = UiaGatingPassword;
+        /// <summary>Hard timeout for one UIA query; the hook never waits for UIA either way.</summary>
+        public int UiaTimeoutMs = DefaultUiaTimeoutMs;
 
         // ---- v0.3: double Left Shift = layout toggle of the last segment ----
         public bool DoubleShiftConvertEnabled = true;
@@ -164,6 +187,9 @@ namespace KeyFlow
             UserWords = new List<string>(other.UserWords);
             LearnedWords = new List<string>(other.LearnedWords);
             LearningEnabled = other.LearningEnabled;
+            UiaEnabled = other.UiaEnabled;
+            UiaGating = other.UiaGating;
+            UiaTimeoutMs = other.UiaTimeoutMs;
             Normalize();
         }
 
@@ -209,6 +235,14 @@ namespace KeyFlow
             if (LearnedWords == null) LearnedWords = new List<string>();
             UserWords = CleanWordList(UserWords, WordDictionary.MaxUserWords);
             LearnedWords = CleanWordList(LearnedWords, WordDictionary.MaxLearnedWords);
+
+            // v0.9 settings: unknown gating values fall back to the safe "password" mode
+            if (UiaGating == null) UiaGating = UiaGatingPassword;
+            UiaGating = UiaGating.Trim().ToLowerInvariant();
+            if (UiaGating != UiaGatingPassword && UiaGating != UiaGatingFull && UiaGating != UiaGatingOff)
+                UiaGating = UiaGatingPassword;
+            if (UiaTimeoutMs < Win32UiaContextProbe.MinTimeoutMs) UiaTimeoutMs = Win32UiaContextProbe.MinTimeoutMs;
+            if (UiaTimeoutMs > Win32UiaContextProbe.MaxTimeoutMs) UiaTimeoutMs = Win32UiaContextProbe.MaxTimeoutMs;
 
             // v0.2 settings
             GameProcesses = CleanProcessList(GameProcesses);
@@ -390,6 +424,9 @@ namespace KeyFlow
             for (int i = 0; i < LearnedWords.Count; i++) learnedWords.Add(LearnedWords[i]);
             d["learnedWords"] = learnedWords;
             d["learningEnabled"] = LearningEnabled;
+            d["uiaEnabled"] = UiaEnabled;
+            d["uiaGating"] = UiaGating;
+            d["uiaTimeoutMs"] = (long)UiaTimeoutMs;
             return d;
         }
 
@@ -472,6 +509,12 @@ namespace KeyFlow
                     if (learnedWords[i] is string) c.LearnedWords.Add((string)learnedWords[i]);
             }
             c.LearningEnabled = Json.GetBool(d, "learningEnabled", c.LearningEnabled);
+
+            // v7 keys (v0.9): UI Automation context gating. Missing keys (v6 and older)
+            // keep the defaults: probe enabled, password-only gating, 80 ms timeout.
+            c.UiaEnabled = Json.GetBool(d, "uiaEnabled", c.UiaEnabled);
+            c.UiaGating = Json.GetString(d, "uiaGating", c.UiaGating);
+            c.UiaTimeoutMs = Json.GetInt(d, "uiaTimeoutMs", c.UiaTimeoutMs);
 
             // v3 keys
             c.DoubleShiftConvertEnabled = Json.GetBool(d, "doubleShiftConvertEnabled", c.DoubleShiftConvertEnabled);

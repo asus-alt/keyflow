@@ -194,7 +194,7 @@ namespace KeyFlow
 
         private static void PrintHelp()
         {
-            Console.WriteLine(ProductName + " -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
+            Console.WriteLine(ProductName + " 0.9 -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
             Console.WriteLine();
             Console.WriteLine("Two binaries are built from the same sources:");
             Console.WriteLine("  KeyFlow.exe       GUI/tray app (winexe): NO console window; config.json mode");
@@ -229,7 +229,16 @@ namespace KeyFlow
             Console.WriteLine("Admin autostart without logon UAC: install-autostart-admin.cmd /");
             Console.WriteLine("uninstall-autostart-admin.cmd (Task Scheduler, /RL HIGHEST /SC ONLOGON).");
             Console.WriteLine();
-            Console.WriteLine("Feature summary (v0.8, GUI binary has no console output):");
+            Console.WriteLine("Feature summary (v0.9, GUI binary has no console output):");
+            Console.WriteLine("  UI Automation context (v0.9): the polling timer publishes a cached snapshot of");
+            Console.WriteLine("  the focused control; the keyboard hook NEVER calls UIA (a UIA call can block).");
+            Console.WriteLine("  A password field is never buffered/converted (uiaGating=password, default);");
+            Console.WriteLine("  uiaGating=full additionally protects non-editable controls (buttons, lists);");
+            Console.WriteLine("  uiaGating=off never calls the probe; uiaEnabled is the master switch.");
+            Console.WriteLine("  UIA runs on a separate MTA thread with a hard 80 ms timeout (uiaTimeoutMs) and");
+            Console.WriteLine("  a ~300 ms cache. If UIA cannot describe the focused control (many apps, e.g.");
+            Console.WriteLine("  LibreOffice Writer), Available=false and KeyFlow behaves exactly as in 0.8.1.");
+            Console.WriteLine("  Schema v7 adds uiaEnabled/uiaGating/uiaTimeoutMs with safe defaults.");
             Console.WriteLine("  User dictionary (v0.8): config userWords[] are never auto-converted (names,");
             Console.WriteLine("  brands, abbreviations; Settings -> User dictionary, one per line). If the CONVERTED");
             Console.WriteLine("  form is a user word and the typed one is not, the word IS converted.");

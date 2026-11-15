@@ -34,6 +34,9 @@ namespace KeyFlow
         private NumericUpDown _numPausePoll;
         private TextBox _txtGames;
         private TextBox _txtUserWords;
+        private CheckBox _chkUia;
+        private ComboBox _cmbUiaGating;
+        private NumericUpDown _numUiaTimeout;
         private CheckBox _chkLearning;
         private Label _lblLearned;
         private Button _btnClearLearned;
@@ -51,12 +54,12 @@ namespace KeyFlow
             MinimizeBox = false;
             ClientSize = new Size(572, 900);
             AutoScroll = true;
-            AutoScrollMinSize = new Size(566, 1000);
+            AutoScrollMinSize = new Size(566, 1150);
             Font = new Font("Segoe UI", 9f);
 
             int y = 8;
             Label title = new Label();
-            title.Text = "KeyFlow 0.8.1 - keyboard layout auto-switcher (prototype)";
+            title.Text = "KeyFlow 0.9 - keyboard layout auto-switcher (prototype)";
             title.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             title.SetBounds(12, y, 520, 22);
             Controls.Add(title);
@@ -166,7 +169,27 @@ namespace KeyFlow
             _txtGames.SetBounds(278, 90, 246, 56);
             _txtGames.Text = string.Join("\r\n", _cfg.GameProcesses.ToArray());
             g5.Controls.Add(_txtGames);
-            y += 168;
+            y += 176;
+
+            // ---- UI Automation context gating (v0.9) ----
+            GroupBox g7 = NewGroup("UI Automation context (v0.9): password fields, non-editable controls", 12, y, 536, 132);
+            Controls.Add(g7);
+            _chkUia = NewCheck(g7, "Use UI Automation to detect password fields (recommended)", 12, 22, _cfg.UiaEnabled, 510);
+            NewLabel(g7, "Gating:", 12, 52, 60);
+            _cmbUiaGating = new ComboBox();
+            _cmbUiaGating.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbUiaGating.Items.Add("Password fields only (default)");
+            _cmbUiaGating.Items.Add("Full: also never convert in non-editable controls");
+            _cmbUiaGating.Items.Add("Off: never call UI Automation");
+            _cmbUiaGating.SelectedIndex = _cfg.UiaGating == AppConfig.UiaGatingOff ? 2
+                : (_cfg.UiaGating == AppConfig.UiaGatingFull ? 1 : 0);
+            _cmbUiaGating.SetBounds(80, 49, 330, 24);
+            g7.Controls.Add(_cmbUiaGating);
+            NewLabel(g7, "Timeout (ms):", 12, 80, 90);
+            _numUiaTimeout = NewNum(g7, 110, 77, Win32UiaContextProbe.MinTimeoutMs, Win32UiaContextProbe.MaxTimeoutMs, _cfg.UiaTimeoutMs, 64, 0);
+            _numUiaTimeout.Increment = 10m;
+            NewLabel(g7, "Runs on a separate MTA thread; the hook never waits. If UIA cannot describe the control, KeyFlow behaves exactly as before (0.8.1).", 12, 104, 512);
+            y += 140;
 
             string info = "model: " + (models == null ? "?" : models.Path)
                 + "  (" + (models == null ? 0 : models.FileBytes / 1024) + " KB gz)"
@@ -322,6 +345,10 @@ namespace KeyFlow
                 if (w.Length > 0) _cfg.UserWords.Add(w);
             }
             _cfg.LearningEnabled = _chkLearning.Checked;
+            _cfg.UiaEnabled = _chkUia.Checked;
+            _cfg.UiaGating = _cmbUiaGating.SelectedIndex == 1 ? AppConfig.UiaGatingFull
+                : (_cmbUiaGating.SelectedIndex == 2 ? AppConfig.UiaGatingOff : AppConfig.UiaGatingPassword);
+            _cfg.UiaTimeoutMs = (int)_numUiaTimeout.Value;
             _cfg.Normalize();
             DialogResult = DialogResult.OK;
             Close();

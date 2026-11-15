@@ -1,8 +1,10 @@
 # build.ps1 -- compile KeyFlow with the .NET Framework 4.8 csc.exe and run the selftest.
 # No .NET SDK / MSBuild / NuGet is required.
 #
-# v0.8.1 produces TWO binaries from the same sources (new in 0.8: user word dictionary,
-# learning from corrections, conservative short words, config schema v6):
+# v0.9 produces TWO binaries from the same sources (0.9: UI Automation context gating,
+# config schema v7; 0.8: user word dictionary, learning from corrections, conservative
+# short words). The UIA assemblies are referenced directly from the GAC -- no NuGet,
+# no .NET SDK.
 #   bin\KeyFlow.exe      - /target:winexe : tray application, NO console window
 #   bin\KeyFlow-cli.exe  - /target:exe    : console binary for --selftest/--tune/--decide/--help
 #
@@ -25,6 +27,14 @@ New-Item -ItemType Directory -Force -Path $bin | Out-Null
 $sources = Get-ChildItem (Join-Path $src '*.cs') | Where-Object { $_.Name -ne '_gztest.cs' } | ForEach-Object { $_.FullName }
 if (-not $sources) { throw "no C# sources in $src" }
 
+# UI Automation (v0.9): System.Windows.Automation lives in the .NET Framework GAC.
+# csc.exe needs the two implementation assemblies as explicit references; WindowsBase
+# is resolved from the GAC at runtime.
+$uiaClient = 'C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationClient\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationClient.dll'
+$uiaTypes = 'C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationTypes\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationTypes.dll'
+if (-not (Test-Path $uiaClient)) { throw "UIAutomationClient.dll not found at $uiaClient" }
+if (-not (Test-Path $uiaTypes)) { throw "UIAutomationTypes.dll not found at $uiaTypes" }
+
 $commonArgs = @(
     '/nologo',
     '/langversion:5',
@@ -34,7 +44,9 @@ $commonArgs = @(
     '/r:System.dll',
     '/r:System.Core.dll',
     '/r:System.Windows.Forms.dll',
-    '/r:System.Drawing.dll'
+    '/r:System.Drawing.dll',
+    "/r:$uiaClient",
+    "/r:$uiaTypes"
 ) + $sources
 
 function Build-One {

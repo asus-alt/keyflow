@@ -125,6 +125,35 @@ namespace KeyFlow
         public IntPtr Handle { get { return IntPtr.Zero; } }
     }
 
+    /// <summary>Test double for IContextProbe (v0.9): describes only the windows registered
+    /// here. The real UI Automation is never called from --selftest.</summary>
+    internal sealed class FakeContextProbe : IContextProbe
+    {
+        private readonly Dictionary<IntPtr, ContextInfo> _infos = new Dictionary<IntPtr, ContextInfo>();
+        public int Calls;
+
+        public void Set(IntPtr hwnd, bool available, bool isPassword, bool isEditable,
+                        string controlTypeName, string frameworkId)
+        {
+            ContextInfo info = new ContextInfo();
+            info.Available = available;
+            info.IsPassword = isPassword;
+            info.IsEditable = isEditable;
+            info.ControlTypeName = controlTypeName;
+            info.FrameworkId = frameworkId;
+            info.Reason = "fake";
+            _infos[hwnd] = info;
+        }
+
+        public ContextInfo Get(IntPtr hwnd)
+        {
+            Calls++;
+            ContextInfo info;
+            if (_infos.TryGetValue(hwnd, out info)) return info.Clone();
+            return ContextInfo.Unavailable("fake: unknown window");
+        }
+    }
+
     internal static class SelfTest
     {
         private static int _checks;
@@ -178,9 +207,9 @@ namespace KeyFlow
             Check(models.En.WordLog10.Count > 1000, "en dictionary loaded", "entries=" + models.En.WordLog10.Count);
             Check(models.Ru.WordLog10.Count > 1000, "ru dictionary loaded", "entries=" + models.Ru.WordLog10.Count);
 
-            // ---- [1/12] layout conversion fixtures ----
+            // ---- [1/13] layout conversion fixtures ----
             Console.WriteLine();
-            Console.WriteLine("[1/12] layout conversion (EN <-> RU <-> UK)");
+            Console.WriteLine("[1/13] layout conversion (EN <-> RU <-> UK)");
             Mark("layout conversion");
             string pairsPath = Path.Combine(testDataDir, "layout_pairs.tsv");
             int pairCount = 0;
@@ -218,9 +247,9 @@ namespace KeyFlow
             CheckEq(LayoutMap.Convert("\u041f\u0440\u0438\u0432\u0435\u0442", "ru", "en"), "Ghbdtn", "case preserved RU->EN");
             CheckEq(LayoutMap.Convert("ghbdtn? vbh", "en", "ru"), "\u043f\u0440\u0438\u0432\u0435\u0442, \u043c\u0438\u0440", "punctuation via shift+/");
 
-            // ---- [2/12] virtual-key translation ----
+            // ---- [2/13] virtual-key translation ----
             Console.WriteLine();
-            Console.WriteLine("[2/12] virtual-key -> character translation");
+            Console.WriteLine("[2/13] virtual-key -> character translation");
             Mark("VK to character");
             char ch;
             ch = LayoutMap.CharForVk(0x51, false, false, "en"); Check(ch == 'q', "Q key EN", "got " + Show(ch));
@@ -237,9 +266,9 @@ namespace KeyFlow
             ch = LayoutMap.CharForVk(0x4E, false, false, "ru"); Check(ch == '\u0442', "N key RU", "got " + Show(ch));
             ch = LayoutMap.CharForVk(0x70, false, false, "ru"); Check(ch == '\u0000', "F1 is not a character", "got " + (int)ch);
 
-            // ---- [3/12] detector on the labeled corpus ----
+            // ---- [3/13] detector on the labeled corpus ----
             Console.WriteLine();
-            Console.WriteLine("[3/12] detector on labeled corpus (held-out word forms)");
+            Console.WriteLine("[3/13] detector on labeled corpus (held-out word forms)");
             Mark("detector on corpus");
             AppConfig defaults = new AppConfig();
             DetectorOptions options = DetectorOptions.FromConfig(defaults);
@@ -272,9 +301,9 @@ namespace KeyFlow
                 else Console.WriteLine("  failures: none");
             }
 
-            // ---- [4/12] dev corpus sanity ----
+            // ---- [4/13] dev corpus sanity ----
             Console.WriteLine();
-            Console.WriteLine("[4/12] dev corpus (used for threshold tuning; informational)");
+            Console.WriteLine("[4/13] dev corpus (used for threshold tuning; informational)");
             Mark("dev corpus");
             string devCorpus = Path.Combine(testDataDir, "corpus_dev.tsv");
             if (File.Exists(devCorpus))
@@ -285,9 +314,9 @@ namespace KeyFlow
             }
             else Check(false, "testdata/corpus_dev.tsv exists", devCorpus);
 
-            // ---- [5/12] config save/load roundtrip ----
+            // ---- [5/13] config save/load roundtrip ----
             Console.WriteLine();
-            Console.WriteLine("[5/12] config save/load roundtrip");
+            Console.WriteLine("[5/13] config save/load roundtrip");
             Mark("config roundtrip");
             string tempDir = Path.Combine(Path.GetTempPath(), "keyflow-selftest-" + Guid.NewGuid().ToString("N"));
             try
@@ -324,6 +353,9 @@ namespace KeyFlow
                 c.UserWords.Add("ghbdtn");
                 c.LearnedWords.Add("\u043f\u0440\u0438\u0432\u0435\u0442");
                 c.LearningEnabled = false;
+                c.UiaEnabled = false;
+                c.UiaGating = AppConfig.UiaGatingFull;
+                c.UiaTimeoutMs = 120;
                 string cfgPath = Path.Combine(tempDir, "config.json");
                 c.Save(cfgPath);
                 AppConfig l = AppConfig.Load(cfgPath);
@@ -363,6 +395,9 @@ namespace KeyFlow
                 Check(l.LearnedWords.Count == 1 && l.LearnedWords[0] == "\u043f\u0440\u0438\u0432\u0435\u0442",
                       "config.learnedWords roundtrip", "count=" + l.LearnedWords.Count);
                 Check(!l.LearningEnabled, "config.learningEnabled roundtrip", "");
+                Check(!l.UiaEnabled && l.UiaGating == AppConfig.UiaGatingFull && l.UiaTimeoutMs == 120,
+                      "config UIA keys roundtrip (schema v7)",
+                      "enabled=" + l.UiaEnabled + " gating=" + l.UiaGating + " timeout=" + l.UiaTimeoutMs);
 
                 AppConfig badToggle = new AppConfig();
                 badToggle.DoubleShiftWindowMs = 1;
@@ -447,6 +482,23 @@ namespace KeyFlow
                 Check(bad.Mode == AppConfig.ModeMonitor && bad.AutoMinLetters == 6 && bad.OovPenalty == 0.0
                       && bad.Thresholds[0] == 10.0 && bad.Thresholds[1] == -5.0, "config normalization clamps", "");
 
+                AppConfig badUia = new AppConfig();
+                badUia.UiaGating = " WEIRD ";
+                badUia.UiaTimeoutMs = 1;
+                badUia.Normalize();
+                Check(badUia.UiaGating == AppConfig.UiaGatingPassword
+                      && badUia.UiaTimeoutMs == Win32UiaContextProbe.MinTimeoutMs,
+                      "config: unknown uiaGating falls back to password, UIA timeout clamped at the bottom",
+                      "gating=" + badUia.UiaGating + " timeout=" + badUia.UiaTimeoutMs);
+                AppConfig bigUia = new AppConfig();
+                bigUia.UiaGating = "OFF";
+                bigUia.UiaTimeoutMs = 5000;
+                bigUia.Normalize();
+                Check(bigUia.UiaGating == AppConfig.UiaGatingOff
+                      && bigUia.UiaTimeoutMs == Win32UiaContextProbe.MaxTimeoutMs,
+                      "config: uiaGating is lowercased, UIA timeout clamped at the top",
+                      "gating=" + bigUia.UiaGating + " timeout=" + bigUia.UiaTimeoutMs);
+
                 // settings dialog smoke test: construct + dispose without showing it
                 try
                 {
@@ -462,10 +514,10 @@ namespace KeyFlow
                         for (int ci = 0; ci < form.Controls.Count; ci++)
                         {
                             Label lbl = form.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.8")) titleOk = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.9")) titleOk = true;
                         }
                         Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
-                              "settings dialog exposes userWords/learnedWords and the 0.8 title", form.Text);
+                              "settings dialog exposes userWords/learnedWords and the 0.9 title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -478,9 +530,9 @@ namespace KeyFlow
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
 
-            // ---- [6/12] user dictionary, learning and short words (v0.8) ----
+            // ---- [6/13] user dictionary, learning and short words (v0.8) ----
             Console.WriteLine();
-            Console.WriteLine("[6/12] user dictionary, learning and short words (v0.8, simulated events)");
+            Console.WriteLine("[6/13] user dictionary, learning and short words (v0.8, simulated events)");
             Mark("user dictionary + learning");
             IntPtr fakeHwnd = (IntPtr)0x00012345; // shared with the simulated-event sections below
             string dictTempDir = Path.Combine(Path.GetTempPath(), "keyflow-dict-" + Guid.NewGuid().ToString("N"));
@@ -743,6 +795,40 @@ namespace KeyFlow
                       && reloadedV6.LearnedWords[0] == "ghbdtn",
                       "config v6 reload keeps learnedWords and does not migrate again", "");
 
+                // (k2) config schema v7: UIA context keys and the v6 -> v7 migration
+                string v6ToV7Path = Path.Combine(dictTempDir, "config-v6-to-v7.json");
+                File.WriteAllText(v6ToV7Path,
+                    "{\"version\":6,\"enabled\":true,\"mode\":\"active\",\"autoMinLetters\":3,"
+                    + "\"doubleShiftWindowMs\":350,\"learningEnabled\":false,"
+                    + "\"userWords\":[\"kuen\"],\"learnedWords\":[\"ghbdtn\"]}",
+                    new UTF8Encoding(false));
+                AppConfig migratedV6ToV7 = AppConfig.Load(v6ToV7Path);
+                Check(migratedV6ToV7.Version == 7 && migratedV6ToV7.WasMigrated,
+                      "config v6 -> v7 migration bumps the schema and flags a re-save",
+                      "version=" + migratedV6ToV7.Version);
+                Check(migratedV6ToV7.UiaEnabled && migratedV6ToV7.UiaGating == AppConfig.UiaGatingPassword
+                      && migratedV6ToV7.UiaTimeoutMs == AppConfig.DefaultUiaTimeoutMs,
+                      "config v6 -> v7 migration adds safe UIA defaults (enabled/password/80)",
+                      "enabled=" + migratedV6ToV7.UiaEnabled + " gating=" + migratedV6ToV7.UiaGating
+                      + " timeout=" + migratedV6ToV7.UiaTimeoutMs);
+                Check(migratedV6ToV7.UserWords.Count == 1 && migratedV6ToV7.LearnedWords.Count == 1
+                      && !migratedV6ToV7.LearningEnabled && migratedV6ToV7.DoubleShiftWindowMs == 350,
+                      "config v6 -> v7 migration preserves the v6 settings", "");
+                migratedV6ToV7.UiaGating = AppConfig.UiaGatingFull;
+                migratedV6ToV7.UiaTimeoutMs = 120;
+                string v7Path = Path.Combine(dictTempDir, "config-v7.json");
+                migratedV6ToV7.Save(v7Path);
+                string v7Text = File.ReadAllText(v7Path, Encoding.UTF8);
+                Check(v7Text.Contains("\"version\": " + AppConfig.SchemaVersion)
+                      && v7Text.Contains("\"uiaEnabled\"") && v7Text.Contains("\"uiaGating\"")
+                      && v7Text.Contains("\"uiaTimeoutMs\""),
+                      "config v7 writes version/uiaEnabled/uiaGating/uiaTimeoutMs", "");
+                AppConfig reloadedV7 = AppConfig.Load(v7Path);
+                Check(!reloadedV7.WasMigrated && reloadedV7.UiaGating == AppConfig.UiaGatingFull
+                      && reloadedV7.UiaTimeoutMs == 120,
+                      "config v7 reload keeps the UIA keys and does not migrate again",
+                      "migrated=" + reloadedV7.WasMigrated + " gating=" + reloadedV7.UiaGating);
+
                 // (l) settings dialog: userWords parsing, learningEnabled checkbox, clear button
                 try
                 {
@@ -755,9 +841,9 @@ namespace KeyFlow
                         for (int ci = 0; ci < form2.Controls.Count; ci++)
                         {
                             Label lbl = form2.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.8")) title2Ok = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.9")) title2Ok = true;
                         }
-                        Check(title2Ok, "settings dialog: version title is 0.8", form2.Text);
+                        Check(title2Ok, "settings dialog: version title is 0.9", form2.Text);
                         System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                         System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",
@@ -768,6 +854,17 @@ namespace KeyFlow
                               "settings dialog: user dictionary controls exist", "");
                         ((System.Windows.Forms.TextBox)fiWords.GetValue(form2)).Text = "  Kuen \r\n\r\n ghost ";
                         ((System.Windows.Forms.CheckBox)fiLearn.GetValue(form2)).Checked = false;
+                        System.Reflection.FieldInfo fiUia = typeof(SettingsForm).GetField("_chkUia",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiGating = typeof(SettingsForm).GetField("_cmbUiaGating",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiUiaTimeout = typeof(SettingsForm).GetField("_numUiaTimeout",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        Check(fiUia != null && fiGating != null && fiUiaTimeout != null,
+                              "settings dialog: UIA context controls exist", "");
+                        ((System.Windows.Forms.CheckBox)fiUia.GetValue(form2)).Checked = true;
+                        ((System.Windows.Forms.ComboBox)fiGating.GetValue(form2)).SelectedIndex = 1;
+                        ((System.Windows.Forms.NumericUpDown)fiUiaTimeout.GetValue(form2)).Value = 120;
                         Check(((System.Windows.Forms.Button)fiClear.GetValue(form2)).Text == "Clear learned words",
                               "settings dialog: 'Clear learned words' button exists", "");
                         System.Reflection.MethodInfo clear = typeof(SettingsForm).GetMethod("ClearLearnedWords",
@@ -784,6 +881,11 @@ namespace KeyFlow
                               "settings dialog: learningEnabled saved from the checkbox", "");
                         Check(form2.Result.LearnedWords.Count == 0,
                               "settings dialog: 'Clear learned words' empties learnedWords", "");
+                        Check(form2.Result.UiaEnabled && form2.Result.UiaGating == AppConfig.UiaGatingFull
+                              && form2.Result.UiaTimeoutMs == 120,
+                              "settings dialog: UIA gating/timeout saved from the controls",
+                              "enabled=" + form2.Result.UiaEnabled + " gating=" + form2.Result.UiaGating
+                              + " timeout=" + form2.Result.UiaTimeoutMs);
                     }
                 }
                 catch (Exception ex)
@@ -797,9 +899,9 @@ namespace KeyFlow
                 try { if (Directory.Exists(dictTempDir)) Directory.Delete(dictTempDir, true); } catch { }
             }
 
-            // ---- [7/12] word buffer behaviour ----
+            // ---- [7/13] word buffer behaviour ----
             Console.WriteLine();
-            Console.WriteLine("[7/12] word buffer (pipeline state machine, no hook installed)");
+            Console.WriteLine("[7/13] word buffer (pipeline state machine, no hook installed)");
             Mark("word buffer");
             WordBuffer wb = new WordBuffer();
             string word = "ghbdtn";
@@ -816,9 +918,9 @@ namespace KeyFlow
             wb.Reset();
             Check(!wb.Dropped, "reset clears overflow flag", "");
 
-            // ---- [8/12] JSON + hotkey parsing ----
+            // ---- [8/13] JSON + hotkey parsing ----
             Console.WriteLine();
-            Console.WriteLine("[8/12] JSON reader/writer and hotkey parsing");
+            Console.WriteLine("[8/13] JSON reader/writer and hotkey parsing");
             Mark("JSON + hotkeys");
             string js = "{\"a\":[1,2.5,true,null,\"x\\n\\\"y\\\"\"],\"b\":{\"c\":-3e2},\"d\":\"\\u0439\"}";
             object parsed = Json.Parse(js);
@@ -842,9 +944,9 @@ namespace KeyFlow
             Check(!HotkeyWindow.ParseHotkey("F25", out mods, out vk), "reject F25", "");
             Check(!HotkeyWindow.ParseHotkey("Ctrl+NoSuchKey", out mods, out vk), "reject unknown key name", "");
 
-            // ---- [9/12] pipeline integration (simulated key events) ----
+            // ---- [9/13] pipeline integration (simulated key events) ----
             Console.WriteLine();
-            Console.WriteLine("[9/12] pipeline integration (simulated key events; hook not installed, no input sent)");
+            Console.WriteLine("[9/13] pipeline integration (simulated key events; hook not installed, no input sent)");
             Mark("pipeline integration");
             AppConfig pipeCfg = new AppConfig();
             pipeCfg.Enabled = true;
@@ -1067,9 +1169,9 @@ namespace KeyFlow
             Check(hotOk, "hotkey toggle returns true", "");
             CheckPlan(recHot, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "hotkey toggle retypes the buffer");
 
-            // ---- [10/12] double Left Shift layout toggle ----
+            // ---- [10/13] double Left Shift layout toggle ----
             Console.WriteLine();
-            Console.WriteLine("[10/12] double Left Shift layout toggle (simulated key events, no hook, no input)");
+            Console.WriteLine("[10/13] double Left Shift layout toggle (simulated key events, no hook, no input)");
             Mark("double-shift toggle");
 
             // gesture recognition (same detector as v0.2)
@@ -1362,9 +1464,9 @@ namespace KeyFlow
             Check(longSeg != null && longSeg.Text == "ghbdtn",
                   "too-long auto-correction: segment is still recorded", longSeg == null ? "(null)" : longSeg.Text);
 
-            // ---- [11/12] game auto-detection ----
+            // ---- [11/13] game auto-detection ----
             Console.WriteLine();
-            Console.WriteLine("[11/12] game auto-detection (fake window probe, no real games)");
+            Console.WriteLine("[11/13] game auto-detection (fake window probe, no real games)");
             Mark("game auto-detection");
             IntPtr gameHwnd = (IntPtr)0x00022222;
             AppConfig gameCfg = new AppConfig();
@@ -1420,9 +1522,9 @@ namespace KeyFlow
             PressVk(pipeGame, Native.VK_SPACE, false, "en", fakeHwnd, "chrome.exe");
             CheckPlan(recGame, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "non-game window in the same pipeline still converts");
 
-            // ---- [12/12] hook unload in games + manual pause (fake hook) ----
+            // ---- [12/13] hook unload in games + manual pause (fake hook) ----
             Console.WriteLine();
-            Console.WriteLine("[12/12] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
+            Console.WriteLine("[12/13] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
             Mark("hook suspend/pause");
 
             long hookClock = 9000000;
@@ -1535,6 +1637,259 @@ namespace KeyFlow
                 delegate { return hookClock4; }, new GameDetector(offHookCfg, new FakeWindowProbe()), fakeHook5);
             Check(offHookPipe.Install() && fakeHook5.InstallCount == 0 && !fakeHook5.Installed,
                   "disabled: Install() does not install the hook", "");
+
+            // ---- [13/13] UI Automation context gating ----
+            Console.WriteLine();
+            Console.WriteLine("[13/13] UI Automation context gating (v0.9, fake probe; the real UIA is never called)");
+            Mark("UIA context gating");
+            string uiaTempDir = Path.Combine(Path.GetTempPath(), "keyflow-uia-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(uiaTempDir);
+                string uiaLog = Path.Combine(uiaTempDir, "uia.log");
+                Logger.Init(uiaLog, true);
+
+                // (a) defaults and the production probe chain (constructed, never called for UIA)
+                AppConfig uiaDefaults = new AppConfig();
+                Check(uiaDefaults.UiaEnabled, "uia: enabled by default", "");
+                Check(uiaDefaults.UiaGating == AppConfig.UiaGatingPassword,
+                      "uia: default gating is password-only", uiaDefaults.UiaGating);
+                Check(uiaDefaults.UiaTimeoutMs == AppConfig.DefaultUiaTimeoutMs,
+                      "uia: default timeout is 80 ms", "got " + uiaDefaults.UiaTimeoutMs);
+                Check(AppConfig.SchemaVersion == 7, "uia: config schema version is 7", "got " + AppConfig.SchemaVersion);
+                IContextProbe defaultProbe = UiaContext.CreateDefaultProbe(new AppConfig());
+                Check(defaultProbe is CachedContextProbe, "uia: the production probe is cached",
+                      defaultProbe == null ? "(null)" : defaultProbe.GetType().Name);
+                Check(!defaultProbe.Get(IntPtr.Zero).Available,
+                      "uia: zero hwnd is unavailable without touching UIA", "");
+                Check(!new NullContextProbe().Get((IntPtr)0x1234).Available,
+                      "uia: NullContextProbe is always unavailable", "");
+
+                // (b) gating=password: a password field is never buffered/converted, not even manually
+                long uiaClock = 20000000;
+                AppConfig pwdCfg = new AppConfig();
+                pwdCfg.Enabled = true;
+                pwdCfg.Mode = AppConfig.ModeActive;
+                pwdCfg.LogDecisions = false;
+                pwdCfg.UiaGating = AppConfig.UiaGatingPassword;
+                IntPtr pwdHwnd = (IntPtr)0x00077701;
+                IntPtr editHwnd = (IntPtr)0x00077702;
+                IntPtr buttonHwnd = (IntPtr)0x00077703;
+                IntPtr unavailableHwnd = (IntPtr)0x00077704;
+                FakeContextProbe ctxPwd = new FakeContextProbe();
+                ctxPwd.Set(pwdHwnd, true, true, true, "ControlType.Edit", "Win32");
+                ctxPwd.Set(editHwnd, true, false, true, "ControlType.Edit", "Win32");
+                ctxPwd.Set(buttonHwnd, true, false, false, "ControlType.Button", "Win32");
+                ctxPwd.Set(unavailableHwnd, false, false, false, null, null);
+                RecordingCorrector recPwd = new RecordingCorrector();
+                KeyboardPipeline pipePwd = new KeyboardPipeline(pwdCfg,
+                    new Detector(models, DetectorOptions.FromConfig(pwdCfg)), recPwd,
+                    delegate { return uiaClock; }, new GameDetector(pwdCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), ctxPwd);
+                Check(pipePwd.RefreshContextSnapshot(pwdHwnd, uiaClock) && ctxPwd.Calls == 1,
+                      "uia: the first timer refresh asks the probe", "calls=" + ctxPwd.Calls);
+                Check(pipePwd.ContextSnapshot != null && pipePwd.ContextSnapshot.Available
+                      && pipePwd.ContextSnapshot.IsPassword,
+                      "uia: the snapshot marks the password field", "");
+                FeedLetters(pipePwd, "ghbdtn", "en", pwdHwnd, null);
+                Check(pipePwd.CurrentBuffer.Length == 0,
+                      "uia password: nothing is buffered", "buffer=" + Show(pipePwd.CurrentBuffer));
+                PressVk(pipePwd, Native.VK_SPACE, false, "en", pwdHwnd, null);
+                Check(recPwd.Retypes.Count == 0 && pipePwd.Decisions == 0,
+                      "uia password: no automatic conversion", "retypes=" + recPwd.Retypes.Count);
+                Check(pipePwd.PeekSegment(pwdHwnd, uiaClock) == null,
+                      "uia password: the last segment is cleared", "");
+                DoubleShiftTap(pipePwd, pwdHwnd, null, uiaClock);
+                Check(recPwd.Retypes.Count == 0 && pipePwd.Toggles == 0,
+                      "uia password: manual double-shift conversion is blocked too", "");
+                Check(pipePwd.ContextBlocks == 1,
+                      "uia password: the block is logged once per window, not per key",
+                      "blocks=" + pipePwd.ContextBlocks);
+
+                // the same pipeline in a normal editable control still behaves exactly as 0.8.1
+                uiaClock += 1000;
+                Check(pipePwd.RefreshContextSnapshot(editHwnd, uiaClock),
+                      "uia: the snapshot follows the foreground window", "");
+                FeedLetters(pipePwd, "ghbdtn", "en", editHwnd, null);
+                PressVk(pipePwd, Native.VK_SPACE, false, "en", editHwnd, null);
+                CheckPlan(recPwd, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "uia password gating: an editable control still converts");
+                uiaClock += 1000;
+                pipePwd.RefreshContextSnapshot(buttonHwnd, uiaClock);
+                FeedLetters(pipePwd, "ghbdtn", "en", buttonHwnd, null);
+                PressVk(pipePwd, Native.VK_SPACE, false, "en", buttonHwnd, null);
+                CheckPlan(recPwd, 1, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "uia password gating ignores editability (only gating=full protects it)");
+
+                // Available=false must be the exact pre-0.9 behavior, even if IsPassword is set
+                uiaClock += 1000;
+                pipePwd.RefreshContextSnapshot(unavailableHwnd, uiaClock);
+                Check(pipePwd.ContextSnapshot != null && !pipePwd.ContextSnapshot.Available,
+                      "uia: an unavailable probe result is published as-is", "");
+                FeedLetters(pipePwd, "ghbdtn", "en", unavailableHwnd, null);
+                PressVk(pipePwd, Native.VK_SPACE, false, "en", unavailableHwnd, null);
+                CheckPlan(recPwd, 2, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "uia unavailable: pre-0.9 behavior (the word is converted)");
+
+                // an unavailable result with IsPassword=true must not block either
+                FakeContextProbe ctxUnavailablePwd = new FakeContextProbe();
+                ctxUnavailablePwd.Set(pwdHwnd, false, true, true, "ControlType.Edit", "Win32");
+                RecordingCorrector recUnavailablePwd = new RecordingCorrector();
+                KeyboardPipeline pipeUnavailablePwd = new KeyboardPipeline(pwdCfg,
+                    new Detector(models, DetectorOptions.FromConfig(pwdCfg)), recUnavailablePwd,
+                    delegate { return uiaClock; }, new GameDetector(pwdCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), ctxUnavailablePwd);
+                pipeUnavailablePwd.RefreshContextSnapshot(pwdHwnd, uiaClock);
+                FeedLetters(pipeUnavailablePwd, "ghbdtn", "en", pwdHwnd, null);
+                PressVk(pipeUnavailablePwd, Native.VK_SPACE, false, "en", pwdHwnd, null);
+                CheckPlan(recUnavailablePwd, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "uia unavailable (even with IsPassword=true): converts as before");
+
+                // (c) gating=full: non-editable controls are never converted
+                long fullClock = 21000000;
+                AppConfig fullCfg = pwdCfg.Clone();
+                fullCfg.UiaGating = AppConfig.UiaGatingFull;
+                FakeContextProbe ctxFull = new FakeContextProbe();
+                ctxFull.Set(pwdHwnd, true, true, true, "ControlType.Edit", "Win32");
+                ctxFull.Set(editHwnd, true, false, true, "ControlType.Edit", "Win32");
+                ctxFull.Set(buttonHwnd, true, false, false, "ControlType.Button", "Win32");
+                RecordingCorrector recFull = new RecordingCorrector();
+                KeyboardPipeline pipeFull = new KeyboardPipeline(fullCfg,
+                    new Detector(models, DetectorOptions.FromConfig(fullCfg)), recFull,
+                    delegate { return fullClock; }, new GameDetector(fullCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), ctxFull);
+                pipeFull.RefreshContextSnapshot(buttonHwnd, fullClock);
+                FeedLetters(pipeFull, "ghbdtn", "en", buttonHwnd, null);
+                Check(pipeFull.CurrentBuffer.Length == 0,
+                      "uia full gating: a non-editable control is not buffered", "");
+                PressVk(pipeFull, Native.VK_SPACE, false, "en", buttonHwnd, null);
+                Check(recFull.Retypes.Count == 0 && pipeFull.Decisions == 0,
+                      "uia full gating: a non-editable control is not converted", "");
+                DoubleShiftTap(pipeFull, buttonHwnd, null, fullClock);
+                Check(recFull.Retypes.Count == 0 && pipeFull.Toggles == 0,
+                      "uia full gating: manual conversion blocked in a non-editable control", "");
+                Check(pipeFull.ContextBlocks == 1,
+                      "uia full gating: the non-editable block is logged once", "blocks=" + pipeFull.ContextBlocks);
+                fullClock += 1000;
+                pipeFull.RefreshContextSnapshot(editHwnd, fullClock);
+                FeedLetters(pipeFull, "ghbdtn", "en", editHwnd, null);
+                PressVk(pipeFull, Native.VK_SPACE, false, "en", editHwnd, null);
+                CheckPlan(recFull, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "uia full gating: an editable control still converts");
+                fullClock += 1000;
+                pipeFull.RefreshContextSnapshot(pwdHwnd, fullClock);
+                FeedLetters(pipeFull, "ghbdtn", "en", pwdHwnd, null);
+                PressVk(pipeFull, Native.VK_SPACE, false, "en", pwdHwnd, null);
+                Check(recFull.Retypes.Count == 1 && pipeFull.Decisions == 1,
+                      "uia full gating: a password field is still blocked", "retypes=" + recFull.Retypes.Count);
+
+                // (d) master switch off / gating=off: the probe is never called
+                long offClock = 22000000;
+                AppConfig probeOffCfg = pwdCfg.Clone();
+                probeOffCfg.UiaEnabled = false;
+                FakeContextProbe ctxProbeOff = new FakeContextProbe();
+                ctxProbeOff.Set(pwdHwnd, true, true, true, "ControlType.Edit", "Win32");
+                RecordingCorrector recProbeOff = new RecordingCorrector();
+                KeyboardPipeline pipeProbeOff = new KeyboardPipeline(probeOffCfg,
+                    new Detector(models, DetectorOptions.FromConfig(probeOffCfg)), recProbeOff,
+                    delegate { return offClock; }, new GameDetector(probeOffCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), ctxProbeOff);
+                Check(!pipeProbeOff.RefreshContextSnapshot(pwdHwnd, offClock) && ctxProbeOff.Calls == 0,
+                      "uia disabled: the probe is never called", "calls=" + ctxProbeOff.Calls);
+                FeedLetters(pipeProbeOff, "ghbdtn", "en", pwdHwnd, null);
+                PressVk(pipeProbeOff, Native.VK_SPACE, false, "en", pwdHwnd, null);
+                CheckPlan(recProbeOff, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "uia disabled: converts exactly as before, even in a password-looking field");
+                AppConfig gatingOffCfg = pwdCfg.Clone();
+                gatingOffCfg.UiaGating = AppConfig.UiaGatingOff;
+                FakeContextProbe ctxGatingOff = new FakeContextProbe();
+                ctxGatingOff.Set(pwdHwnd, true, true, true, "ControlType.Edit", "Win32");
+                RecordingCorrector recGatingOff = new RecordingCorrector();
+                KeyboardPipeline pipeGatingOff = new KeyboardPipeline(gatingOffCfg,
+                    new Detector(models, DetectorOptions.FromConfig(gatingOffCfg)), recGatingOff,
+                    delegate { return offClock; }, new GameDetector(gatingOffCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), ctxGatingOff);
+                Check(!pipeGatingOff.RefreshContextSnapshot(pwdHwnd, offClock) && ctxGatingOff.Calls == 0,
+                      "uia gating=off: the probe is never called", "calls=" + ctxGatingOff.Calls);
+                FeedLetters(pipeGatingOff, "ghbdtn", "en", pwdHwnd, null);
+                PressVk(pipeGatingOff, Native.VK_SPACE, false, "en", pwdHwnd, null);
+                CheckPlan(recGatingOff, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "uia gating=off: behaves exactly as before");
+
+                // (e) the timer refreshes the snapshot ~every 200 ms and reads the cache
+                long rateClock = 23000000;
+                FakeContextProbe rateProbe = new FakeContextProbe();
+                rateProbe.Set(editHwnd, true, false, true, "ControlType.Edit", "Win32");
+                KeyboardPipeline pipeRate = new KeyboardPipeline(pwdCfg,
+                    new Detector(models, DetectorOptions.FromConfig(pwdCfg)), new RecordingCorrector(),
+                    delegate { return rateClock; }, new GameDetector(pwdCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), rateProbe);
+                Check(pipeRate.RefreshContextSnapshot(editHwnd, rateClock) && rateProbe.Calls == 1,
+                      "uia timer: the first refresh probes", "calls=" + rateProbe.Calls);
+                Check(!pipeRate.RefreshContextSnapshot(editHwnd, rateClock + 100) && rateProbe.Calls == 1,
+                      "uia timer: refreshes are rate-limited to ~200 ms", "calls=" + rateProbe.Calls);
+                Check(pipeRate.RefreshContextSnapshot(editHwnd, rateClock + KeyboardPipeline.ContextRefreshMs)
+                      && rateProbe.Calls == 2,
+                      "uia timer: the next 200 ms window probes again", "calls=" + rateProbe.Calls);
+                pipeRate.NotifyFocusChanged();
+                Check(pipeRate.ContextSnapshot == null,
+                      "uia: a focus change drops the stale snapshot", "");
+
+                long cacheClock = 24000000;
+                FakeContextProbe cacheInner = new FakeContextProbe();
+                cacheInner.Set(editHwnd, true, false, true, "ControlType.Edit", "Win32");
+                cacheInner.Set(pwdHwnd, true, true, true, "ControlType.Edit", "Win32");
+                CachedContextProbe cache = new CachedContextProbe(cacheInner,
+                    delegate { return cacheClock; }, CachedContextProbe.DefaultTtlMs);
+                ContextInfo cacheInfo = cache.Get(editHwnd);
+                Check(cacheInner.Calls == 1 && cacheInfo != null && cacheInfo.Available
+                      && cacheInfo.IsEditable && !cacheInfo.IsPassword,
+                      "uia cache: the first call asks the probe", "calls=" + cacheInner.Calls);
+                cache.Get(editHwnd);
+                Check(cacheInner.Calls == 1, "uia cache: a second call within 300 ms is cached",
+                      "calls=" + cacheInner.Calls);
+                cacheClock += 100;
+                cache.Get(editHwnd);
+                Check(cacheInner.Calls == 1, "uia cache: still cached at +100 ms", "calls=" + cacheInner.Calls);
+                cacheClock += CachedContextProbe.DefaultTtlMs;
+                cache.Get(editHwnd);
+                Check(cacheInner.Calls == 2, "uia cache: the probe is asked again after the TTL",
+                      "calls=" + cacheInner.Calls);
+                ContextInfo cachePwd = cache.Get(pwdHwnd);
+                Check(cacheInner.Calls == 3 && cachePwd.IsPassword,
+                      "uia cache: a different window is probed immediately", "calls=" + cacheInner.Calls);
+                cache.Get(pwdHwnd);
+                Check(cacheInner.Calls == 3, "uia cache: the new window is cached too", "calls=" + cacheInner.Calls);
+                cache.Invalidate();
+                cache.Get(pwdHwnd);
+                Check(cacheInner.Calls == 4, "uia cache: Invalidate() forces a new probe",
+                      "calls=" + cacheInner.Calls);
+
+                // (f) the probe is never called while the pipeline is disabled
+                AppConfig disabledCfg = pwdCfg.Clone();
+                disabledCfg.Enabled = false;
+                FakeContextProbe ctxDisabledPipe = new FakeContextProbe();
+                KeyboardPipeline pipeDisabled = new KeyboardPipeline(disabledCfg,
+                    new Detector(models, DetectorOptions.FromConfig(disabledCfg)), new RecordingCorrector(),
+                    delegate { return rateClock; }, new GameDetector(disabledCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), ctxDisabledPipe);
+                Check(!pipeDisabled.RefreshContextSnapshot(editHwnd, rateClock) && ctxDisabledPipe.Calls == 0,
+                      "uia: a disabled pipeline never asks the probe", "calls=" + ctxDisabledPipe.Calls);
+
+                string uiaLogText = File.Exists(uiaLog) ? File.ReadAllText(uiaLog, Encoding.UTF8) : "";
+                Check(uiaLogText.Contains("uia: conversion blocked (password field)"),
+                      "uia: the password block is written to the log once", "");
+                Check(uiaLogText.Contains("uia: conversion blocked (non-editable control)"),
+                      "uia: the full-gating block is written to the log", "");
+                Check(countOccurrences(uiaLogText, "uia: conversion blocked (non-editable control)") == 1,
+                      "uia: one log line per window (typing does not flood the log)",
+                      "lines=" + countOccurrences(uiaLogText, "uia: conversion blocked (non-editable control)"));
+            }
+            finally
+            {
+                Logger.Init(null, true);
+                try { if (Directory.Exists(uiaTempDir)) Directory.Delete(uiaTempDir, true); } catch { }
+            }
 
             // ---- summary ----
             Console.WriteLine();
@@ -1713,6 +2068,21 @@ namespace KeyFlow
         {
             if (s == null) return "(null)";
             return "\"" + s + "\"";
+        }
+
+        /// <summary>Number of non-overlapping occurrences (used by the UIA log-once checks).</summary>
+        private static int countOccurrences(string text, string needle)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(needle)) return 0;
+            int count = 0;
+            int index = 0;
+            while (true)
+            {
+                index = text.IndexOf(needle, index, StringComparison.Ordinal);
+                if (index < 0) return count;
+                count++;
+                index += needle.Length;
+            }
         }
 
         private static string Show(char c)

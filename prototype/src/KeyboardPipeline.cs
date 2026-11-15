@@ -12,6 +12,13 @@
 // with the double-Shift gesture within LearnWindowMs, the originally typed word is
 // added to learnedWords and is never auto-converted again.
 //
+// v0.9: UI Automation context gating. The polling timer publishes a cached snapshot of
+// the focused control (password field? editable?) and HandleKeyDown()/the toggle only
+// READ that snapshot: the keyboard hook itself never calls UIA (which can block for
+// hundreds of milliseconds).  ContextInfo.Available=false -- the normal answer for
+// applications that expose no usable UIA tree, e.g. LibreOffice Writer -- means exactly
+// the pre-0.9 behavior.  See UiaContext.cs.
+//
 // The key handling logic is isolated in HandleKeyDown()/HandleKeyUp() so --selftest can
 // drive it with synthetic key events: no hook is installed and no input is synthesized.
 using System;
@@ -40,6 +47,20 @@ namespace KeyFlow
         private string _lastExternalProcess;
         private bool _mouseWasDown;
         private bool _disposed;
+
+        // ---- v0.9: UI Automation context snapshot (timer writes, hook reads) ----
+        /// <summary>How often the polling timer refreshes the UIA snapshot (~200 ms).</summary>
+        public const long ContextRefreshMs = 200;
+        private readonly IContextProbe _contextProbe;
+        /// <summary>Last published snapshot; the hook reads this reference in O(1).</summary>
+        private ContextInfo _contextSnapshot;
+        private IntPtr _contextHwnd = IntPtr.Zero;
+        private bool _contextValid;
+        private long _contextUpdatedMs;
+        private IntPtr _uiaBlockedHwnd = IntPtr.Zero;
+        private string _uiaBlockedReason;
+        /// <summary>Number of (window, reason) context-block transitions logged.</summary>
+        public long ContextBlocks;
 
         // the toggle runs on RELEASE of the second Left Shift: while Shift is physically
         // held, synthetic Backspace could be delivered as Shift+Backspace by some apps.
@@ -83,6 +104,16 @@ namespace KeyFlow
 
         public KeyboardPipeline(AppConfig config, Detector detector, ITextCorrector corrector,
                                 Func<long> clock, GameDetector game, IKeyboardHook hook)
+            : this(config, detector, corrector, clock, game, hook, null)
+        {
+        }
+
+        /// <summary>v0.9: full constructor with an injectable UIA context probe. Production
+        /// passes null (the real Win32/MTA/cached probe is created); --selftest passes a
+        /// fake, so the real UI Automation is never called from the tests.</summary>
+        public KeyboardPipeline(AppConfig config, Detector detector, ITextCorrector corrector,
+                                Func<long> clock, GameDetector game, IKeyboardHook hook,
+                                IContextProbe contextProbe)
         {
             if (config == null) throw new ArgumentNullException("config");
             if (detector == null) throw new ArgumentNullException("detector");
@@ -93,6 +124,7 @@ namespace KeyFlow
             _doubleShift = new DoubleShiftDetector(config.DoubleShiftWindowMs);
             _game = game != null ? game : new GameDetector(config, new Win32WindowProbe());
             _hookHost = hook != null ? hook : new Win32KeyboardHook(new Native.LowLevelKeyboardProc(HookProc));
+            _contextProbe = contextProbe != null ? contextProbe : UiaContext.CreateDefaultProbe(_config);
             ApplyRuntimeConfig();
             _detector.SyncFromConfig(_config);
         }
@@ -118,6 +150,10 @@ namespace KeyFlow
         public string CurrentBuffer { get { return _buffer.Text; } }
         public string CurrentBufferLayout { get { return _buffer.StartLayout; } }
         public string LastExternalProcessName { get { return _lastExternalProcess; } }
+        /// <summary>v0.9: the UIA context probe (a fake in --selftest).</summary>
+        public IContextProbe ContextProbe { get { return _contextProbe; } }
+        /// <summary>v0.9: last published UIA snapshot (test/diagnostics; may be null).</summary>
+        internal ContextInfo ContextSnapshot { get { return _contextSnapshot; } }
 
         /// <summary>True when the double Shift / Ctrl+Shift+F11 action has something to convert right now.</summary>
         public bool CanConvertLastSegment
@@ -346,6 +382,18 @@ namespace KeyFlow
                                     bool shortcutHeld, string processOverride,
                                     bool otherModifierHeld, long nowMs)
         {
+            // (0) v0.9: UIA context gating. A password field (and, with uiaGating=full, any
+            // non-editable control) must not be buffered, converted or learned: clear the
+            // state and let the key reach the application unchanged. Reads a snapshot only.
+            if (IsContextBlocked(hwnd, "key"))
+            {
+                _buffer.Reset();
+                _segment.Invalidate();
+                _doubleShift.Reset();
+                _pendingToggle = false;
+                return false;
+            }
+
             // (1) double Left Shift => layout toggle of the last segment (runs on key-up)
             if (_config.DoubleShiftConvertEnabled && _doubleShift.OnKeyDown(vk, nowMs, otherModifierHeld))
             {
@@ -473,6 +521,14 @@ namespace KeyFlow
         private bool EvaluateAndMaybeCorrect(string layout, char punctuation, bool hasPunctuation,
                                             IntPtr hwnd, string processOverride, string separator)
         {
+            // v0.9: defensive re-check: Tab from a text box into a password box of the SAME
+            // window can change the context while the word is already in the buffer.
+            if (IsContextBlocked(hwnd, "auto-convert"))
+            {
+                _buffer.Reset();
+                _segment.Invalidate();
+                return false;
+            }
             if (!_buffer.CanConvert)
             {
                 // Defensive: the buffer was dropped (overflow) or is otherwise not
@@ -607,6 +663,13 @@ namespace KeyFlow
                 return false;
             }
             if (hwnd == IntPtr.Zero) return false;
+            // v0.9: manual conversion is gated exactly like auto-conversion.
+            if (IsContextBlocked(hwnd, "toggle"))
+            {
+                _buffer.Reset();
+                _segment.Invalidate();
+                return false;
+            }
             if (IsGameForeground(hwnd, processOverride))
             {
                 Logger.Write("double-shift ignored: game window");
@@ -825,8 +888,97 @@ namespace KeyFlow
 
                 // v0.5: fully unload the hook while a game is in focus (rate-limited)
                 EvaluateForeground(fg, null);
+
+                // v0.9: refresh the UIA snapshot for the foreground window (~200 ms).
+                // UI/timer thread only: the probe may block up to uiaTimeoutMs, the hook
+                // never calls it.
+                RefreshContextSnapshot(fg);
             }
             catch (Exception ex) { Logger.Error("focus-check", ex); }
+        }
+
+        // ------------------------------------------------------------------
+        //  v0.9: UI Automation context snapshot (timer writes, hook reads)
+        // ------------------------------------------------------------------
+        /// <summary>Timer entry point: refresh the cached UIA snapshot for the foreground
+        /// window, rate-limited to ContextRefreshMs. Returns true when the probe was asked.
+        /// NEVER call this from the hook thread (the probe may block up to uiaTimeoutMs).</summary>
+        internal bool RefreshContextSnapshot(IntPtr hwnd, long nowMs)
+        {
+            if (!_config.Enabled) return false;   // nothing is converted while disabled
+            if (!_config.UiaEnabled) return false;
+            if (string.Equals(_config.UiaGating, AppConfig.UiaGatingOff, StringComparison.Ordinal)) return false;
+            if (hwnd == IntPtr.Zero) return false;
+            if (_contextValid && hwnd == _contextHwnd && nowMs - _contextUpdatedMs >= 0
+                && nowMs - _contextUpdatedMs < ContextRefreshMs)
+                return false;
+            ContextInfo info;
+            try { info = _contextProbe.Get(hwnd); }
+            catch (Exception ex)
+            {
+                Logger.Error("uia-probe", ex);
+                info = ContextInfo.Unavailable("probe exception");
+            }
+            if (info == null) info = ContextInfo.Unavailable("probe returned null");
+            // Publish: the ContextInfo object is fully built first, then the reference is
+            // replaced. A racing hook reader therefore sees either the old or the new
+            // snapshot; a half-updated (hwnd mismatch) state is treated as unavailable.
+            _contextSnapshot = info;
+            _contextHwnd = hwnd;
+            _contextUpdatedMs = nowMs;
+            _contextValid = true;
+            return true;
+        }
+
+        /// <summary>Timer convenience overload (uses the pipeline clock).</summary>
+        internal void RefreshContextSnapshot(IntPtr hwnd)
+        {
+            RefreshContextSnapshot(hwnd, Now());
+        }
+
+        private void ResetContextSnapshot()
+        {
+            _contextSnapshot = null;
+            _contextHwnd = IntPtr.Zero;
+            _contextValid = false;
+            _contextUpdatedMs = 0;
+            _uiaBlockedHwnd = IntPtr.Zero;
+            _uiaBlockedReason = null;
+        }
+
+        /// <summary>True when the published UIA snapshot forbids conversion for hwnd.
+        /// O(1) and lock-free for the hook: it only reads the snapshot, NEVER UIA.</summary>
+        private bool IsContextBlocked(IntPtr hwnd, string where)
+        {
+            if (!_config.Enabled) return false;
+            if (!_config.UiaEnabled) return false;
+            string gating = _config.UiaGating;
+            if (gating == AppConfig.UiaGatingOff) return false;
+            ContextInfo info = _contextSnapshot;
+            if (info == null || !_contextValid || hwnd != _contextHwnd) return false;
+            if (!info.Available) return false; // fallback: exact pre-0.9 behavior
+            string reason = null;
+            if (info.IsPassword) reason = "password field";
+            else if (gating == AppConfig.UiaGatingFull && !info.IsEditable) reason = "non-editable control";
+            if (reason == null) return false;
+            LogContextBlock(hwnd, info, reason, where);
+            return true;
+        }
+
+        /// <summary>One log line per (window, reason) transition: typing in a password field
+        /// must not flood the log. Also feeds the ContextBlocks counter.</summary>
+        private void LogContextBlock(IntPtr hwnd, ContextInfo info, string reason, string where)
+        {
+            if (_uiaBlockedHwnd == hwnd && string.Equals(_uiaBlockedReason, reason, StringComparison.Ordinal))
+                return;
+            _uiaBlockedHwnd = hwnd;
+            _uiaBlockedReason = reason;
+            ContextBlocks++;
+            Logger.Write("uia: conversion blocked (" + reason + ") hwnd=" + hwnd.ToInt64().ToString("X")
+                + " control=" + (info.ControlTypeName == null ? "?" : info.ControlTypeName)
+                + " framework=" + (info.FrameworkId == null ? "?" : info.FrameworkId)
+                + " at " + where
+                + (info.Reason == null ? "" : " probe=" + info.Reason));
         }
 
         /// <summary>Context changed (focus): the remembered segment is no longer convertible.</summary>
@@ -836,6 +988,7 @@ namespace KeyFlow
             _buffer.Reset();
             _segment.Invalidate();
             _pendingToggle = false;
+            ResetContextSnapshot();
         }
 
         /// <summary>Mouse click may have moved the caret: invalidate the remembered segment.</summary>
