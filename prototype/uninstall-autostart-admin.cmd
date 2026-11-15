@@ -1,6 +1,6 @@
 @echo off
 rem ===========================================================================
-rem  KeyFlow 0.6 - remove the admin autostart scheduled task.
+rem  KeyFlow 0.7 - remove the admin autostart scheduled task.
 rem ===========================================================================
 setlocal
 set "TASK=KeyFlowAdminAutostart"

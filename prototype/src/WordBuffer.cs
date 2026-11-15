@@ -12,6 +12,8 @@ namespace KeyFlow
 
         public string Text { get { return _sb.ToString(); } }
         public int Length { get { return _sb.Length; } }
+        /// <summary>Clock value when the first character of this word was appended (0 = empty).</summary>
+        public long StartedMs { get; set; }
         public bool IsEmpty { get { return _sb.Length == 0; } }
         public string StartLayout { get { return _startLayout; } }
         /// <summary>True when the word grew past MaxLength and was discarded.</summary>
@@ -36,6 +38,7 @@ namespace KeyFlow
             _sb.Length = 0;
             _dropped = false;
             _startLayout = layout;
+            StartedMs = 0;
             if (string.IsNullOrEmpty(text))
             {
                 _startLayout = null;
@@ -54,7 +57,7 @@ namespace KeyFlow
         {
             if (_sb.Length == 0) return false;
             _sb.Length = _sb.Length - 1;
-            if (_sb.Length == 0) _startLayout = null;
+            if (_sb.Length == 0) { _startLayout = null; StartedMs = 0; }
             return true;
         }
 
@@ -63,6 +66,7 @@ namespace KeyFlow
             _sb.Length = 0;
             _startLayout = null;
             _dropped = false;
+            StartedMs = 0;
         }
     }
 }

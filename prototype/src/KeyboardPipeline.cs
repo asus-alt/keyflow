@@ -397,6 +397,7 @@ namespace KeyFlow
             }
             if (char.IsLetter(ch) || char.IsDigit(ch))
             {
+                if (_buffer.IsEmpty) _buffer.StartedMs = nowMs;
                 _buffer.Append(ch, layout);
                 return false;
             }
@@ -415,9 +416,24 @@ namespace KeyFlow
                 _buffer.Reset();
                 return false;
             }
-            // Empty buffer: remember the single punctuation sign as the last segment so
-            // the double-Shift gesture can toggle it later ("&" in EN <-> "?" in RU).
-            _segment.Record(hwnd, ch.ToString(), layout, "", Now());
+            // Empty buffer: the punctuation starts a run. Remember it (and any punctuation
+            // typed right after it) as the last segment so the double-Shift gesture can
+            // toggle it later ("&" in EN <-> "?" in RU) and convert it together with the
+            // word that follows (a quote typed before the word is part of the same run).
+            long leadNow = Now();
+            string leadText = ch.ToString();
+            string leadLayout = layout;
+            string leadWhy;
+            LastSegmentRecord prevLead = _segment.PeekEx(hwnd, leadNow, out leadWhy);
+            if (prevLead != null && string.IsNullOrEmpty(prevLead.Separator)
+                && !HasLetters(prevLead.Text) && !HasLetters(ch.ToString())
+                && (prevLead.Text ?? "").Length > 0 && (prevLead.Text ?? "").Length < 6
+                && leadNow - prevLead.TimestampMs <= 1500)
+            {
+                leadText = prevLead.Text + ch;
+                leadLayout = prevLead.Layout;
+            }
+            _segment.Record(hwnd, leadText, leadLayout, "", leadNow);
             return false;
         }
 
@@ -443,17 +459,20 @@ namespace KeyFlow
                 // Defensive: the buffer was dropped (overflow) or is otherwise not
                 // convertible. Record whatever remains so the toggle does not silently
                 // lose the last text segment.
-                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout ?? layout, separator, Now());
+                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout ?? layout, separator, Now(),
+                                PunctuationLead(hwnd, Now()), layout);
                 return false;
             }
             if (_buffer.StartLayout != null && _buffer.StartLayout != layout)
             {
                 Logger.Write("reset: active layout changed mid-word (" + _buffer.StartLayout + " -> " + layout + ")");
                 // Still record the text with the layout it was actually typed in.
-                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout, separator, Now());
+                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout, separator, Now(),
+                                PunctuationLead(hwnd, Now()), layout);
                 return false;
             }
 
+            string lead = PunctuationLead(hwnd, Now());
             string typed = hasPunctuation ? _buffer.Text + punctuation : _buffer.Text;
             Decision d = _detector.Decide(typed, layout);
             Decisions++;
@@ -464,6 +483,7 @@ namespace KeyFlow
 
             string finalText = typed;
             string finalLayout = layout;
+            bool retyped = false;
 
             bool active = _config.Mode == AppConfig.ModeActive;
             if (!active)
@@ -487,6 +507,7 @@ namespace KeyFlow
                 int backspaces = _buffer.Length;
                 _corrector.Retype(backspaces, d.Converted, d.TargetLayout);
                 Corrections++;
+                retyped = true;
                 finalText = d.Converted;
                 finalLayout = d.TargetLayout;
                 Logger.Write("active " + baseInfo + " action=convert -> " + Quote(d.Converted)
@@ -495,13 +516,53 @@ namespace KeyFlow
 
             // Remember what is now in the document: this is what the double-Shift toggle
             // will convert (and exactly revert) later.  Works in monitor mode too.
-            _segment.Record(hwnd, finalText, finalLayout, separator, Now());
-            return hasPunctuation;
+            _segment.Record(hwnd, finalText, finalLayout, separator, Now(), lead, layout);
+            // Suppress the original punctuation keystroke ONLY when we have already typed the
+            // converted text ourselves (it includes the punctuation). Otherwise the keystroke
+            // must reach the application, or the symbol would vanish (regression fixed in 0.7).
+            return retyped && hasPunctuation;
         }
 
         // ------------------------------------------------------------------
         //  double Left Shift / Ctrl+Shift+F11 / tray: layout toggle of last segment
         // ------------------------------------------------------------------
+        /// <summary>
+        /// Leading punctuation (a quote, a bracket) typed immediately before the word that is
+        /// being typed now. It is part of the same hand-typed run, so the double-Shift gesture
+        /// converts it together with the word. Returns "" when there is no such run.
+        /// </summary>
+        private string PunctuationLead(IntPtr hwnd, long nowMs)
+        {
+            string ignoredLayout;
+            return PunctuationLead(hwnd, nowMs, out ignoredLayout);
+        }
+
+        /// <summary>Same as above, but also returns the layout the leading punctuation was typed in.</summary>
+        private string PunctuationLead(IntPtr hwnd, long nowMs, out string leadLayout)
+        {
+            leadLayout = null;
+            if (_buffer.IsEmpty || _buffer.StartedMs == 0) return "";
+            string why;
+            LastSegmentRecord seg = _segment.PeekEx(hwnd, nowMs, out why);
+            if (seg == null) return "";
+            if (!string.IsNullOrEmpty(seg.Separator)) return "";
+            string text = seg.Text == null ? "" : seg.Text;
+            if (text.Length == 0 || text.Length > 6) return "";
+            if (HasLetters(text)) return "";
+            if (seg.TimestampMs > _buffer.StartedMs) return "";
+            if (_buffer.StartedMs - seg.TimestampMs > 1500) return "";
+            leadLayout = seg.Layout;
+            return text;
+        }
+
+        private static bool HasLetters(string text)
+        {
+            if (text == null) return false;
+            for (int i = 0; i < text.Length; i++)
+                if (char.IsLetter(text[i])) return true;
+            return false;
+        }
+
         public bool ConvertLastWord()
         {
             return ToggleLastSegment(Native.GetForegroundWindow(), null);
@@ -531,9 +592,15 @@ namespace KeyFlow
                     Logger.Write("double-shift no-op: unknown layout for the current buffer");
                     return false;
                 }
-                string text = _buffer.Text;
+                // include leading punctuation typed right before this word (quote/bracket):
+                // the whole hand-typed run must be converted by one gesture
+                string leadLayout;
+                string lead = PunctuationLead(hwnd, Now(), out leadLayout);
+                string text = lead + _buffer.Text;
                 string target = LayoutMap.Other(layout);
-                string converted = LayoutMap.Convert(text, layout, target);
+                string converted = (lead.Length == 0 ? ""
+                                    : LayoutMap.Convert(lead, leadLayout ?? layout, target))
+                                   + LayoutMap.Convert(_buffer.Text, layout, target);
                 if (target == LayoutMap.Unknown || string.Equals(target, layout, StringComparison.Ordinal))
                 {
                     Logger.Write("double-shift no-op: no other layout for '" + layout + "'");
@@ -560,9 +627,11 @@ namespace KeyFlow
                 int backspaces = text.Length;
                 _corrector.Retype(backspaces, converted, target);
                 _buffer.SetText(converted, target);
+                _segment.Invalidate();
                 Toggles++;
                 Logger.Write("double-shift toggle (buffer): layout=" + layout + " -> " + target
-                             + " " + Quote(text) + " -> " + Quote(converted) + " backspaces=" + backspaces);
+                             + " " + Quote(text) + " -> " + Quote(converted) + " backspaces=" + backspaces
+                             + (lead.Length > 0 ? " lead=" + Quote(lead) : ""));
                 return true;
             }
 
@@ -580,28 +649,33 @@ namespace KeyFlow
             string segTarget = LayoutMap.Other(segLayout);
             string segText = seg.Text == null ? "" : seg.Text;
             string segSeparator = seg.Separator == null ? "" : seg.Separator;
-            string segConverted = LayoutMap.Convert(segText, segLayout, segTarget);
+            // leading punctuation may have been typed in a different layout than the word
+            string segLead = seg.LeadText == null ? "" : seg.LeadText;
+            string segLeadLayout = seg.LeadLayout == null ? segLayout : seg.LeadLayout;
+            string segLeadConverted = segLead.Length == 0 ? ""
+                                    : LayoutMap.Convert(segLead, segLeadLayout, segTarget);
+            string segConverted = segLeadConverted + LayoutMap.Convert(segText, segLayout, segTarget);
             if (segTarget == LayoutMap.Unknown || string.Equals(segTarget, segLayout, StringComparison.Ordinal))
             {
                 Logger.Write("double-shift no-op: no other layout for '" + segLayout + "'");
                 return false;
             }
-            if (segConverted == segText)
+            if (segConverted == segLead + segText)
             {
                 Logger.Write("double-shift no-op (segment): conversion does not change the text "
-                             + Quote(segText) + " in " + segLayout + " -> " + segTarget
+                             + Quote(segLead + segText) + " in " + segLayout + " -> " + segTarget
                              + " (e.g. digits/punctuation shared by both layouts)");
                 return false;
             }
-            if (segText.Length > _config.MaxAutoRetypeLength)
+            if (segLead.Length + segText.Length > _config.MaxAutoRetypeLength)
             {
                 Logger.Write("double-shift no-op: segment longer than maxAutoRetypeLength");
                 return false;
             }
 
-            string before = segText + segSeparator;
+            string before = segLead + segText + segSeparator;
             string after = segConverted + segSeparator;
-            int segBackspaces = segText.Length + segSeparator.Length;
+            int segBackspaces = segLead.Length + segText.Length + segSeparator.Length;
 
             if (_config.Mode != AppConfig.ModeActive)
             {

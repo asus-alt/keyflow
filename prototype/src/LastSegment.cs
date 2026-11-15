@@ -17,6 +17,12 @@ namespace KeyFlow
         public string Layout;      // layout of Text ("en"/"ru"/"uk")
         public string Separator;   // " ", "\r", "\t" or "" (punctuation already part of Text)
         public long TimestampMs;
+        // Leading punctuation typed right before the word (a quote, a bracket) plus the
+        // layout it was typed in: the gesture converts it together with the word, but it
+        // may belong to a different layout than the word (e.g. a quote typed in EN and a
+        // word auto-converted to RU).
+        public string LeadText;
+        public string LeadLayout;
     }
 
     public sealed class LastSegmentManager
@@ -42,6 +48,12 @@ namespace KeyFlow
 
         public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs)
         {
+            Record(hwnd, text, layout, separator, nowMs, null, null);
+        }
+
+        public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs,
+                           string leadText, string leadLayout)
+        {
             if (!_enabled || hwnd == IntPtr.Zero || string.IsNullOrEmpty(text)) return;
             LastSegmentRecord r = new LastSegmentRecord();
             r.Hwnd = hwnd;
@@ -49,17 +61,27 @@ namespace KeyFlow
             r.Layout = layout;
             r.Separator = separator == null ? "" : separator;
             r.TimestampMs = nowMs;
+            r.LeadText = leadText == null ? "" : leadText;
+            r.LeadLayout = leadLayout;
             lock (_sync) { _last = r; }
         }
 
         /// <summary>Replace the remembered text/layout after a toggle, keeping window/separator.</summary>
         public void UpdateConverted(string text, string layout, long nowMs)
         {
+            UpdateConverted(text, layout, null, null, nowMs);
+        }
+
+        /// <summary>Replace text, layout and leading punctuation after a toggle.</summary>
+        public void UpdateConverted(string text, string layout, string leadText, string leadLayout, long nowMs)
+        {
             lock (_sync)
             {
                 if (_last == null) return;
                 _last.Text = text;
                 _last.Layout = layout;
+                _last.LeadText = leadText == null ? "" : leadText;
+                _last.LeadLayout = leadLayout;
                 _last.TimestampMs = nowMs;
             }
         }

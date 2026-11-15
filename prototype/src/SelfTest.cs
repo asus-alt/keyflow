@@ -587,6 +587,80 @@ namespace KeyFlow
             Check(suppressed, "punctuation terminator: original key suppressed when converted", "");
             CheckPlan(recPunct, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442,", "ru", "punctuation converted together with the word");
 
+            // regression 0.7 (bug 1): a punctuation key must reach the application when the
+            // detector keeps the word, otherwise the symbol disappears until a second press
+            RecordingCorrector recKeepP = new RecordingCorrector();
+            KeyboardPipeline pipeKeepP = new KeyboardPipeline(pipeCfg, pipeDetector, recKeepP);
+            FeedLetters(pipeKeepP, "hello", "en", fakeHwnd, null);
+            bool suppKeepP = pipeKeepP.HandleKeyDown(Native.VK_OEM_2, true, false, "en", fakeHwnd, false, null);
+            Check(!suppKeepP, "keep decision: punctuation key is not swallowed", "");
+            Check(recKeepP.Retypes.Count == 0, "keep decision: nothing is retyped", "retypes=" + recKeepP.Retypes.Count);
+
+            // single letter followed by a shifted symbol (user case: "D" then "!")
+            RecordingCorrector recOneL = new RecordingCorrector();
+            KeyboardPipeline pipeOneL = new KeyboardPipeline(pipeCfg, pipeDetector, recOneL);
+            FeedLetters(pipeOneL, "d", "en", fakeHwnd, null);
+            bool suppOneL = pipeOneL.HandleKeyDown(0x31, true, false, "en", fakeHwnd, false, null);
+            Check(!suppOneL, "single letter + '!': symbol passes through", "");
+            Check(recOneL.Retypes.Count == 0, "single letter + '!': no conversion", "retypes=" + recOneL.Retypes.Count);
+
+            // shifted symbol right after a valid word
+            RecordingCorrector recSym = new RecordingCorrector();
+            KeyboardPipeline pipeSym = new KeyboardPipeline(pipeCfg, pipeDetector, recSym);
+            FeedLetters(pipeSym, "hello", "en", fakeHwnd, null);
+            bool suppSym = pipeSym.HandleKeyDown(0x32, true, false, "en", fakeHwnd, false, null);
+            Check(!suppSym, "word + '@': symbol passes through", "");
+
+            // monitor mode never swallows a punctuation key
+            RecordingCorrector recMonP = new RecordingCorrector();
+            KeyboardPipeline pipeMonP = new KeyboardPipeline(monCfg, new Detector(models, DetectorOptions.FromConfig(monCfg)), recMonP);
+            FeedLetters(pipeMonP, "ghbdtn", "en", fakeHwnd, null);
+            bool suppMonP = pipeMonP.HandleKeyDown(Native.VK_OEM_2, true, false, "en", fakeHwnd, false, null);
+            Check(!suppMonP, "monitor mode: punctuation key is not swallowed", "");
+
+            // regression 0.7 (bug 2): a quote typed before the word belongs to the same run
+            string quote = "\"";
+            RecordingCorrector recLead = new RecordingCorrector();
+            KeyboardPipeline pipeLead = new KeyboardPipeline(pipeCfg, pipeDetector, recLead);
+            pipeLead.HandleKeyDown(Native.VK_OEM_7, true, false, "en", fakeHwnd, false, null);
+            FeedLetters(pipeLead, "ghbdtn", "en", fakeHwnd, null);
+            bool leadOk = pipeLead.ToggleLastSegment(fakeHwnd, null);
+            Check(leadOk, "leading quote: toggle returns true", "");
+            CheckPlan(recLead, 0, 7, LayoutMap.Convert(quote + "ghbdtn", "en", "ru"), "ru",
+                      "leading quote converted together with the word (backspaces=7)");
+            CheckEq(pipeLead.CurrentBuffer, LayoutMap.Convert(quote + "ghbdtn", "en", "ru"),
+                    "buffer holds the whole converted run");
+
+            // leading quote + word auto-converted at the space: gesture restores the exact input
+            RecordingCorrector recLead2 = new RecordingCorrector();
+            KeyboardPipeline pipeLead2 = new KeyboardPipeline(pipeCfg, pipeDetector, recLead2);
+            pipeLead2.HandleKeyDown(Native.VK_OEM_7, true, false, "en", fakeHwnd, false, null);
+            FeedLetters(pipeLead2, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeLead2, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            string convertedWord = LayoutMap.Convert("ghbdtn", "en", "ru");
+            int leadBackspaces = 1 + convertedWord.Length + 1;
+            pipeLead2.ToggleLastSegment(fakeHwnd, null);
+            CheckPlan(recLead2, 1, leadBackspaces, quote + "ghbdtn ", "en",
+                      "toggle after auto-conversion restores the exact typed text");
+
+            // stale leading punctuation (word started > 1.5 s later) must not be converted
+            long fakeTime = 500000;
+            RecordingCorrector recStale = new RecordingCorrector();
+            KeyboardPipeline pipeStale = new KeyboardPipeline(pipeCfg, pipeDetector, recStale,
+                new Func<long>(delegate { return fakeTime; }), null);
+            pipeStale.HandleKeyDown(Native.VK_OEM_7, true, false, "en", fakeHwnd, false, null);
+            fakeTime += 1700;
+            FeedLetters(pipeStale, "ghbdtn", "en", fakeHwnd, null);
+            pipeStale.ToggleLastSegment(fakeHwnd, null);
+            CheckPlan(recStale, 0, 6, convertedWord, "ru", "stale leading punctuation is not included");
+
+            // a lone punctuation sign is still toggle-able on its own
+            RecordingCorrector recSolo = new RecordingCorrector();
+            KeyboardPipeline pipeSolo = new KeyboardPipeline(pipeCfg, pipeDetector, recSolo);
+            pipeSolo.HandleKeyDown(Native.VK_OEM_2, true, false, "en", fakeHwnd, false, null);
+            pipeSolo.ToggleLastSegment(fakeHwnd, null);
+            CheckPlan(recSolo, 0, 1, LayoutMap.Convert("?", "en", "ru"), "ru", "single '?' toggled on its own");
+
             // disabled pipeline
             AppConfig offCfg = pipeCfg.Clone();
             offCfg.Enabled = false;
