@@ -472,7 +472,8 @@ namespace KeyFlow
                 return false;
             }
 
-            string lead = PunctuationLead(hwnd, Now());
+            string leadLayout;
+            string lead = PunctuationLead(hwnd, Now(), out leadLayout);
             string typed = hasPunctuation ? _buffer.Text + punctuation : _buffer.Text;
             Decision d = _detector.Decide(typed, layout);
             Decisions++;
@@ -484,6 +485,7 @@ namespace KeyFlow
             string finalText = typed;
             string finalLayout = layout;
             bool retyped = false;
+            bool leadIncluded = false;
 
             bool active = _config.Mode == AppConfig.ModeActive;
             if (!active)
@@ -495,28 +497,35 @@ namespace KeyFlow
             {
                 if (_config.LogDecisions) Logger.Write("active " + baseInfo + " action=keep");
             }
-            else if (typed.Length > _config.MaxAutoRetypeLength)
+            else if (lead.Length + typed.Length > _config.MaxAutoRetypeLength)
             {
                 if (_config.LogDecisions)
                     Logger.Write("active " + baseInfo + " action=skip-too-long (" + typed.Length + " > " + _config.MaxAutoRetypeLength + ")");
             }
             else
             {
-                // The application currently holds _buffer.Text (the punctuation keystroke has
-                // not reached it yet). Replace that prefix with the fully converted text.
-                int backspaces = _buffer.Length;
-                _corrector.Retype(backspaces, d.Converted, d.TargetLayout);
+                // The application currently holds [leading punctuation +] _buffer.Text (the
+                // punctuation keystroke has not reached it yet). Replace that whole prefix with
+                // the converted text: a leading symbol may itself be a shifted letter of the
+                // other layout (e.g. '>' physically is RU 'Ю'), so it must be converted too.
+                string leadConverted = lead.Length == 0 ? ""
+                                     : LayoutMap.Convert(lead, leadLayout ?? layout, d.TargetLayout);
+                int backspaces = lead.Length + _buffer.Length;
+                _corrector.Retype(backspaces, leadConverted + d.Converted, d.TargetLayout);
                 Corrections++;
                 retyped = true;
-                finalText = d.Converted;
+                leadIncluded = lead.Length > 0;
+                finalText = leadConverted + d.Converted;
                 finalLayout = d.TargetLayout;
-                Logger.Write("active " + baseInfo + " action=convert -> " + Quote(d.Converted)
-                             + " backspaces=" + backspaces + " targetLayout=" + d.TargetLayout);
+                Logger.Write("active " + baseInfo + " action=convert -> " + Quote(finalText)
+                             + " backspaces=" + backspaces + " targetLayout=" + d.TargetLayout
+                             + (leadIncluded ? " lead=" + Quote(lead) : ""));
             }
 
             // Remember what is now in the document: this is what the double-Shift toggle
             // will convert (and exactly revert) later.  Works in monitor mode too.
-            _segment.Record(hwnd, finalText, finalLayout, separator, Now(), lead, layout);
+            _segment.Record(hwnd, finalText, finalLayout, separator, Now(),
+                            leadIncluded ? "" : lead, layout);
             // Suppress the original punctuation keystroke ONLY when we have already typed the
             // converted text ourselves (it includes the punctuation). Otherwise the keystroke
             // must reach the application, or the symbol would vanish (regression fixed in 0.7).

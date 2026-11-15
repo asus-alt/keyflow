@@ -52,7 +52,7 @@ namespace KeyFlow
 
             int y = 8;
             Label title = new Label();
-            title.Text = "KeyFlow 0.7 - keyboard layout auto-switcher (prototype)";
+            title.Text = "KeyFlow 0.7.1 - keyboard layout auto-switcher (prototype)";
             title.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             title.SetBounds(12, y, 520, 22);
             Controls.Add(title);

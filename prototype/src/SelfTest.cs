@@ -661,6 +661,20 @@ namespace KeyFlow
             pipeSolo.ToggleLastSegment(fakeHwnd, null);
             CheckPlan(recSolo, 0, 1, LayoutMap.Convert("?", "en", "ru"), "ru", "single '?' toggled on its own");
 
+            // regression 0.7.1: a leading symbol that is a shifted letter of the other layout
+            // (user case: '>' + "kf" typed in EN means RU "Юла")
+            RecordingCorrector recShiftLead = new RecordingCorrector();
+            KeyboardPipeline pipeShiftLead = new KeyboardPipeline(pipeCfg, pipeDetector, recShiftLead);
+            pipeShiftLead.HandleKeyDown(Native.VK_OEM_PERIOD, true, false, "en", fakeHwnd, false, null);
+            FeedLetters(pipeShiftLead, "kf", "en", fakeHwnd, null);
+            PressVk(pipeShiftLead, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            string expectedShiftLead = LayoutMap.Convert(">kf", "en", "ru");
+            CheckEq(expectedShiftLead, "\u042e\u043b\u0430", "layout table: '>kf' in EN is RU 'Юла'");
+            CheckPlan(recShiftLead, 0, 3, expectedShiftLead, "ru",
+                      "auto-conversion includes the leading '>' (backspaces=3)");
+            pipeShiftLead.ToggleLastSegment(fakeHwnd, null);
+            CheckPlan(recShiftLead, 1, 4, ">kf ", "en", "toggle after that restores '>kf '");
+
             // disabled pipeline
             AppConfig offCfg = pipeCfg.Clone();
             offCfg.Enabled = false;

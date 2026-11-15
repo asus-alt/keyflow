@@ -1,6 +1,6 @@
 @echo off
 rem ===========================================================================
-rem  KeyFlow 0.7 - register autostart at logon with HIGHEST privileges
+rem  KeyFlow 0.7.1 - register autostart at logon with HIGHEST privileges
 rem  (Task Scheduler /RL HIGHEST /SC ONLOGON). One UAC prompt at install time,
 rem  no UAC prompt at logon. Also removes the old HKCU Run entry to avoid two
 rem  copies fighting for the single-instance mutex.
