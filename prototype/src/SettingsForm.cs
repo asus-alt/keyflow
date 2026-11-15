@@ -33,6 +33,10 @@ namespace KeyFlow
         private CheckBox _chkPauseInGames;
         private NumericUpDown _numPausePoll;
         private TextBox _txtGames;
+        private TextBox _txtUserWords;
+        private CheckBox _chkLearning;
+        private Label _lblLearned;
+        private Button _btnClearLearned;
         private Label _lblInfo;
         private Button _btnOk;
         private Button _btnCancel;
@@ -45,14 +49,14 @@ namespace KeyFlow
             StartPosition = FormStartPosition.CenterScreen;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(572, 820);
+            ClientSize = new Size(572, 900);
             AutoScroll = true;
-            AutoScrollMinSize = new Size(566, 818);
+            AutoScrollMinSize = new Size(566, 1000);
             Font = new Font("Segoe UI", 9f);
 
             int y = 8;
             Label title = new Label();
-            title.Text = "KeyFlow 0.7.1 - keyboard layout auto-switcher (prototype)";
+            title.Text = "KeyFlow 0.8 - keyboard layout auto-switcher (prototype)";
             title.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             title.SetBounds(12, y, 520, 22);
             Controls.Add(title);
@@ -60,6 +64,7 @@ namespace KeyFlow
 
             // ---- General ----
             GroupBox g1 = NewGroup("General", 12, y, 536, 146);
+            Controls.Add(g1); // v0.8 bugfix: the groups were created but never added to the form
             _chkEnabled = NewCheck(g1, "Enabled (installs the WH_KEYBOARD_LL hook)", 12, 22, _cfg.Enabled, 320);
             NewLabel(g1, "Mode:", 12, 48, 50);
             _cmbMode = new ComboBox();
@@ -76,6 +81,7 @@ namespace KeyFlow
 
             // ---- Detection ----
             GroupBox g2 = NewGroup("Detection (score = log10 P(typed) - log10 P(converted))", 12, y, 536, 160);
+            Controls.Add(g2);
             NewLabel(g2, "Min letters:", 12, 22, 90);
             _numMinLetters = NewNum(g2, 105, 19, 2, 6, _cfg.AutoMinLetters, 60, 0);
             NewLabel(g2, "Max auto retype:", 200, 22, 110);
@@ -97,6 +103,7 @@ namespace KeyFlow
 
             // ---- Hotkeys ----
             GroupBox g3 = NewGroup("Hotkeys (only work in active mode unless allowed below)", 12, y, 536, 100);
+            Controls.Add(g3);
             _chkHotkeys = NewCheck(g3, "Register global hotkeys", 12, 22, _cfg.HotkeysEnabled, 300);
             _chkHotkeysMonitor = NewCheck(g3, "Allow hotkeys in monitor mode", 12, 44, _cfg.AllowHotkeysInMonitor, 300);
             NewLabel(g3, "Convert last word:", 12, 70, 120);
@@ -107,6 +114,7 @@ namespace KeyFlow
 
             // ---- Exceptions ----
             GroupBox g4 = NewGroup("Exceptions: excluded process names, one per line (e.g. notepad.exe)", 12, y, 536, 94);
+            Controls.Add(g4);
             _txtExcluded = new TextBox();
             _txtExcluded.Multiline = true;
             _txtExcluded.ScrollBars = ScrollBars.Vertical;
@@ -115,8 +123,29 @@ namespace KeyFlow
             g4.Controls.Add(_txtExcluded);
             y += 102;
 
+            // ---- User dictionary + learning (v0.8) ----
+            GroupBox g6 = NewGroup("User dictionary and learning (v0.8)", 12, y, 536, 178);
+            Controls.Add(g6);
+            NewLabel(g6, "User words: never auto-converted (one per line; names, brands, abbreviations):", 12, 20, 510);
+            _txtUserWords = new TextBox();
+            _txtUserWords.Multiline = true;
+            _txtUserWords.ScrollBars = ScrollBars.Vertical;
+            _txtUserWords.SetBounds(12, 42, 512, 82);
+            _txtUserWords.Text = string.Join("\r\n", _cfg.UserWords.ToArray());
+            g6.Controls.Add(_txtUserWords);
+            _chkLearning = NewCheck(g6, "Learn from corrections (undoing an auto-correction remembers the typed word)", 12, 128, _cfg.LearningEnabled, 510);
+            _lblLearned = NewLabel(g6, "", 12, 152, 300);
+            _btnClearLearned = new Button();
+            _btnClearLearned.Text = "Clear learned words";
+            _btnClearLearned.SetBounds(330, 148, 194, 24);
+            _btnClearLearned.Click += delegate { ClearLearnedWords(); };
+            g6.Controls.Add(_btnClearLearned);
+            UpdateLearnedLabel();
+            y += 186;
+
             // ---- Double Left Shift toggle + games (v0.3 / v0.2) ----
             GroupBox g5 = NewGroup("Double Left Shift layout toggle + games (anticheat-aware)", 12, y, 536, 168);
+            Controls.Add(g5);
             _chkDoubleShift = NewCheck(g5, "Double Left Shift converts the last segment (toggle)", 12, 22, _cfg.DoubleShiftConvertEnabled, 256);
             NewLabel(g5, "Double-shift window (ms):", 12, 48, 150);
             _numDoubleShiftWindow = NewNum(g5, 168, 45, 100, 2000, _cfg.DoubleShiftWindowMs, 64, 0);
@@ -219,6 +248,20 @@ namespace KeyFlow
             return t;
         }
 
+        /// <summary>v0.8: 'Clear learned words' action (also called by the self-test).</summary>
+        internal void ClearLearnedWords()
+        {
+            _cfg.LearnedWords.Clear();
+            UpdateLearnedLabel();
+        }
+
+        private void UpdateLearnedLabel()
+        {
+            if (_lblLearned == null) return;
+            _lblLearned.Text = "learned words: " + _cfg.LearnedWords.Count
+                + " (saved with the config; 'Clear' forgets them)";
+        }
+
         // ------------------------------------------------------------------
         private void SaveAndClose()
         {
@@ -271,6 +314,14 @@ namespace KeyFlow
                 string p = games[i].Trim();
                 if (p.Length > 0) _cfg.GameProcesses.Add(p);
             }
+            _cfg.UserWords.Clear();
+            string[] userWords = _txtUserWords.Text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < userWords.Length; i++)
+            {
+                string w = userWords[i].Trim();
+                if (w.Length > 0) _cfg.UserWords.Add(w);
+            }
+            _cfg.LearningEnabled = _chkLearning.Checked;
             _cfg.Normalize();
             DialogResult = DialogResult.OK;
             Close();

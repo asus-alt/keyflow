@@ -7,6 +7,11 @@
 // no statistics involved. Auto-correction on a terminator updates that segment, so the
 // gesture exactly reverts the user's original text.
 //
+// v0.8: user word dictionary + learning from corrections. The Detector already keeps
+// userWords/learnedWords; when the user undoes an AUTO-correction of the last segment
+// with the double-Shift gesture within LearnWindowMs, the originally typed word is
+// added to learnedWords and is never auto-converted again.
+//
 // The key handling logic is isolated in HandleKeyDown()/HandleKeyUp() so --selftest can
 // drive it with synthetic key events: no hook is installed and no input is synthesized.
 using System;
@@ -42,10 +47,18 @@ namespace KeyFlow
         private IntPtr _pendingToggleHwnd;
         private string _pendingToggleProcess;
 
+        /// <summary>v0.8: window in which undoing an auto-correction teaches the word.</summary>
+        public const long LearnWindowMs = 10000;
+
         public long Decisions;
         public long Corrections;
         public long Suppressed;
         public long Toggles;
+        /// <summary>Number of words learned from corrections (v0.8).</summary>
+        public long LearnedWords;
+
+        /// <summary>Raised with the learned word key; the tray app saves the config on it.</summary>
+        public event Action<string> WordLearned;
 
         public KeyboardPipeline(AppConfig config, Detector detector)
             : this(config, detector, new Win32Corrector(), null, null, null)
@@ -76,6 +89,7 @@ namespace KeyFlow
             _game = game != null ? game : new GameDetector(config, new Win32WindowProbe());
             _hookHost = hook != null ? hook : new Win32KeyboardHook(new Native.LowLevelKeyboardProc(HookProc));
             ApplyRuntimeConfig();
+            _detector.SyncFromConfig(_config);
         }
 
         private static long SystemClock()
@@ -524,8 +538,11 @@ namespace KeyFlow
 
             // Remember what is now in the document: this is what the double-Shift toggle
             // will convert (and exactly revert) later.  Works in monitor mode too.
+            // v0.8: also remember whether this was an AUTO-correction and what the user
+            // had typed, so an immediate undo can teach the word (learnedWords).
             _segment.Record(hwnd, finalText, finalLayout, separator, Now(),
-                            leadIncluded ? "" : lead, layout);
+                            leadIncluded ? "" : lead, layout,
+                            retyped, typed, layout);
             // Suppress the original punctuation keystroke ONLY when we have already typed the
             // converted text ourselves (it includes the punctuation). Otherwise the keystroke
             // must reach the application, or the symbol would vanish (regression fixed in 0.7).
@@ -694,13 +711,43 @@ namespace KeyFlow
                 return false;
             }
 
+            // v0.8: undoing an AUTO-correction with the gesture teaches the source word.
+            // Only the segment path learns, only inside LearnWindowMs, and only when the
+            // toggle actually returns to the layout the user originally typed in.
+            bool learn = seg.AutoConverted
+                         && _config.LearningEnabled
+                         && !string.IsNullOrEmpty(seg.SourceText)
+                         && string.Equals(segTarget, seg.SourceLayout, StringComparison.Ordinal)
+                         && now - seg.TimestampMs >= 0
+                         && now - seg.TimestampMs <= LearnWindowMs;
+
             _corrector.Retype(segBackspaces, after, segTarget);
             _segment.UpdateConverted(segConverted, segTarget, now);
             _buffer.Reset();
             Toggles++;
             Logger.Write("double-shift toggle (segment): layout=" + segLayout + " -> " + segTarget
-                         + " " + Quote(before) + " -> " + Quote(after) + " backspaces=" + segBackspaces);
+                         + " " + Quote(before) + " -> " + Quote(after) + " backspaces=" + segBackspaces
+                         + (learn ? " learn=" + Quote(seg.SourceText) : ""));
+            if (learn) LearnWord(seg.SourceText);
             return true;
+        }
+
+        /// <summary>v0.8: add the typed word to learnedWords so it is never auto-converted
+        /// again; raises <see cref="WordLearned"/> so the tray app persists the config.</summary>
+        private void LearnWord(string sourceText)
+        {
+            if (!_config.LearningEnabled) return;
+            string key = WordDictionary.Key(sourceText);
+            if (key.Length == 0) return;
+            if (!_config.LearnWord(sourceText)) return;
+            _detector.SyncFromConfig(_config);
+            LearnedWords++;
+            Logger.Write("learned: '" + key + "' will not be auto-converted again");
+            if (WordLearned != null)
+            {
+                try { WordLearned(key); }
+                catch (Exception ex) { Logger.Error("word-learned", ex); }
+            }
         }
 
         public string ConvertSelection()

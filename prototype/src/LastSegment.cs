@@ -23,6 +23,13 @@ namespace KeyFlow
         // word auto-converted to RU).
         public string LeadText;
         public string LeadLayout;
+        // ---- v0.8: learning from corrections ----
+        /// <summary>True when the text in the document was auto-corrected (not typed).</summary>
+        public bool AutoConverted;
+        /// <summary>What the user had typed before the auto-correction (detector input).</summary>
+        public string SourceText;
+        /// <summary>Layout of <see cref="SourceText"/> (the layout the user typed in).</summary>
+        public string SourceLayout;
     }
 
     public sealed class LastSegmentManager
@@ -54,6 +61,15 @@ namespace KeyFlow
         public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs,
                            string leadText, string leadLayout)
         {
+            Record(hwnd, text, layout, separator, nowMs, leadText, leadLayout, false, null, null);
+        }
+
+        /// <summary>v0.8: also remember whether the text was auto-corrected and what the user
+        /// had typed before it (used to learn words the user immediately undoes).</summary>
+        public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs,
+                           string leadText, string leadLayout,
+                           bool autoConverted, string sourceText, string sourceLayout)
+        {
             if (!_enabled || hwnd == IntPtr.Zero || string.IsNullOrEmpty(text)) return;
             LastSegmentRecord r = new LastSegmentRecord();
             r.Hwnd = hwnd;
@@ -63,6 +79,9 @@ namespace KeyFlow
             r.TimestampMs = nowMs;
             r.LeadText = leadText == null ? "" : leadText;
             r.LeadLayout = leadLayout;
+            r.AutoConverted = autoConverted;
+            r.SourceText = sourceText;
+            r.SourceLayout = sourceLayout;
             lock (_sync) { _last = r; }
         }
 
@@ -83,6 +102,9 @@ namespace KeyFlow
                 _last.LeadText = leadText == null ? "" : leadText;
                 _last.LeadLayout = leadLayout;
                 _last.TimestampMs = nowMs;
+                // the segment no longer represents an auto-correction, so a repeated
+                // gesture must not learn the same word again
+                _last.AutoConverted = false;
             }
         }
 

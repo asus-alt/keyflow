@@ -1,7 +1,8 @@
 // Config.cs -- persisted settings in %APPDATA%\KeyFlow\config.json (or --config path).
-// Schema version 3 (v0.3): double Left Shift is a layout toggle for the last segment.
-// Old v2 keys (undoEnabled / undoDoubleShiftWindowMs / undoTimeoutMs) are still READ for
-// migration but never written again.
+// Schema version 6 (v0.8): user word dictionary (userWords / learnedWords) and
+// learningEnabled. Schema version 3 (v0.3): double Left Shift is a layout toggle for
+// the last segment. Old v2 keys (undoEnabled / undoDoubleShiftWindowMs / undoTimeoutMs)
+// are still READ for migration but never written again.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -14,7 +15,7 @@ namespace KeyFlow
     {
         public const string ModeMonitor = "monitor";
         public const string ModeActive = "active";
-        public const int SchemaVersion = 5;
+        public const int SchemaVersion = 6;
 
         public int Version = SchemaVersion;
         /// <summary>True when the loaded file used an older schema and should be re-saved.</summary>
@@ -35,6 +36,13 @@ namespace KeyFlow
         public int MaxAutoRetypeLength = 40;
         public bool EvaluateOnPunctuation = true;
         public bool Silent = false;
+
+        // ---- v0.8: user word dictionary + learning from corrections ----
+        /// <summary>Words that must never be auto-converted (lowercase, trimmed).</summary>
+        public List<string> UserWords = new List<string>();
+        /// <summary>Words learned automatically when the user undoes an auto-correction.</summary>
+        public List<string> LearnedWords = new List<string>();
+        public bool LearningEnabled = true;
 
         // ---- v0.3: double Left Shift = layout toggle of the last segment ----
         public bool DoubleShiftConvertEnabled = true;
@@ -153,6 +161,9 @@ namespace KeyFlow
             GameFullscreenHeuristic = other.GameFullscreenHeuristic;
             GameProcesses = new List<string>(other.GameProcesses);
             BrowserWhitelist = new List<string>(other.BrowserWhitelist);
+            UserWords = new List<string>(other.UserWords);
+            LearnedWords = new List<string>(other.LearnedWords);
+            LearningEnabled = other.LearningEnabled;
             Normalize();
         }
 
@@ -193,6 +204,12 @@ namespace KeyFlow
             if (PauseHookInGamesPollMs < 100) PauseHookInGamesPollMs = 100;
             if (PauseHookInGamesPollMs > 5000) PauseHookInGamesPollMs = 5000;
 
+            // v0.8 settings: user word dictionary (normalized to lowercase+trim, deduped)
+            if (UserWords == null) UserWords = new List<string>();
+            if (LearnedWords == null) LearnedWords = new List<string>();
+            UserWords = CleanWordList(UserWords, WordDictionary.MaxUserWords);
+            LearnedWords = CleanWordList(LearnedWords, WordDictionary.MaxLearnedWords);
+
             // v0.2 settings
             GameProcesses = CleanProcessList(GameProcesses);
             BrowserWhitelist = CleanProcessList(BrowserWhitelist);
@@ -203,6 +220,33 @@ namespace KeyFlow
                     "chrome", "firefox", "msedge", "opera", "brave", "vivaldi", "yandex",
                 });
             }
+        }
+
+        /// <summary>Normalize/trim/dedupe one word list, dropping empty and over-long entries.
+        /// The list INSTANCE is preserved (mutated in place): the detector holds a reference to
+        /// the same list, and Save() -> Normalize() happens after every learned word.</summary>
+        private static List<string> CleanWordList(List<string> input, int maxCount)
+        {
+            if (input == null) return new List<string>();
+            List<string> clean = new List<string>();
+            for (int i = 0; i < input.Count; i++)
+            {
+                string w = WordDictionary.Normalize(input[i]);
+                if (w.Length == 0 || w.Length > WordDictionary.MaxWordLength) continue;
+                bool dup = false;
+                for (int j = 0; j < clean.Count; j++)
+                    if (string.Equals(clean[j], w, StringComparison.Ordinal)) { dup = true; break; }
+                if (dup) continue;
+                if (maxCount > 0 && clean.Count >= maxCount) break;
+                clean.Add(w);
+            }
+            bool same = clean.Count == input.Count;
+            for (int i = 0; same && i < clean.Count; i++)
+                if (!string.Equals(clean[i], input[i], StringComparison.Ordinal)) same = false;
+            if (same) return input;
+            input.Clear();
+            for (int i = 0; i < clean.Count; i++) input.Add(clean[i]);
+            return input;
         }
 
         private static List<string> CleanProcessList(List<string> input)
@@ -272,6 +316,33 @@ namespace KeyFlow
         }
 
         // ------------------------------------------------------------------
+        //  v0.8: user word dictionary (userWords + learnedWords)
+        // ------------------------------------------------------------------
+        /// <summary>True when the text (or its word key) is a user or learned word.</summary>
+        public bool IsUserListed(string text)
+        {
+            return WordDictionary.Contains(UserWords, text) || WordDictionary.Contains(LearnedWords, text);
+        }
+
+        /// <summary>Remember the word the user typed before an auto-correction (lowercase word
+        /// key). Returns false when the word is empty/already known, or the learned list is full;
+        /// the learningEnabled switch is enforced by the pipeline.</summary>
+        public bool LearnWord(string sourceText)
+        {
+            string key = WordDictionary.Key(sourceText);
+            if (key.Length == 0 || key.Length > WordDictionary.MaxWordLength) return false;
+            if (IsUserListed(key)) return false;
+            if (LearnedWords.Count >= WordDictionary.MaxLearnedWords) return false;
+            LearnedWords.Add(key);
+            return true;
+        }
+
+        public void ClearLearnedWords()
+        {
+            LearnedWords.Clear();
+        }
+
+        // ------------------------------------------------------------------
         //  JSON
         // ------------------------------------------------------------------
         public Dictionary<string, object> ToJsonDict()
@@ -312,6 +383,13 @@ namespace KeyFlow
             List<object> browsers = new List<object>();
             for (int i = 0; i < BrowserWhitelist.Count; i++) browsers.Add(BrowserWhitelist[i]);
             d["browserWhitelist"] = browsers;
+            List<object> userWords = new List<object>();
+            for (int i = 0; i < UserWords.Count; i++) userWords.Add(UserWords[i]);
+            d["userWords"] = userWords;
+            List<object> learnedWords = new List<object>();
+            for (int i = 0; i < LearnedWords.Count; i++) learnedWords.Add(LearnedWords[i]);
+            d["learnedWords"] = learnedWords;
+            d["learningEnabled"] = LearningEnabled;
             return d;
         }
 
@@ -377,6 +455,23 @@ namespace KeyFlow
                 for (int i = 0; i < browsers.Count; i++)
                     if (browsers[i] is string) c.BrowserWhitelist.Add((string)browsers[i]);
             }
+
+            // v6 keys (v0.8): user word dictionary
+            List<object> userWords = Json.GetArray(d, "userWords");
+            if (userWords != null)
+            {
+                c.UserWords = new List<string>();
+                for (int i = 0; i < userWords.Count; i++)
+                    if (userWords[i] is string) c.UserWords.Add((string)userWords[i]);
+            }
+            List<object> learnedWords = Json.GetArray(d, "learnedWords");
+            if (learnedWords != null)
+            {
+                c.LearnedWords = new List<string>();
+                for (int i = 0; i < learnedWords.Count; i++)
+                    if (learnedWords[i] is string) c.LearnedWords.Add((string)learnedWords[i]);
+            }
+            c.LearningEnabled = Json.GetBool(d, "learningEnabled", c.LearningEnabled);
 
             // v3 keys
             c.DoubleShiftConvertEnabled = Json.GetBool(d, "doubleShiftConvertEnabled", c.DoubleShiftConvertEnabled);

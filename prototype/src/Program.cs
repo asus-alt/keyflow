@@ -229,7 +229,17 @@ namespace KeyFlow
             Console.WriteLine("Admin autostart without logon UAC: install-autostart-admin.cmd /");
             Console.WriteLine("uninstall-autostart-admin.cmd (Task Scheduler, /RL HIGHEST /SC ONLOGON).");
             Console.WriteLine();
-            Console.WriteLine("Feature summary (v0.5+, GUI binary has no console output):");
+            Console.WriteLine("Feature summary (v0.8, GUI binary has no console output):");
+            Console.WriteLine("  User dictionary (v0.8): config userWords[] are never auto-converted (names,");
+            Console.WriteLine("  brands, abbreviations; Settings -> User dictionary, one per line). If the CONVERTED");
+            Console.WriteLine("  form is a user word and the typed one is not, the word IS converted.");
+            Console.WriteLine("  Learning (v0.8): learningEnabled (default true) -- undoing an auto-correction");
+            Console.WriteLine("  with double Left Shift within 10 s remembers the typed word in learnedWords[]");
+            Console.WriteLine("  (log: \"learned: '<word>' will not be auto-converted again\"); review/clear it in");
+            Console.WriteLine("  Settings. userWords/learnedWords are normalized to lowercase and trimmed.");
+            Console.WriteLine("  Short words (v0.8): 2-3 letter words are converted only on dictionary evidence");
+            Console.WriteLine("  (typed not a word of its layout AND converted a word of the other layout);");
+            Console.WriteLine("  ambiguous short words still go through the calibrated thresholds.");
             Console.WriteLine("  Double LEFT Shift = convert the last typed segment to the other layout, at any");
             Console.WriteLine("  moment: current incomplete word, the last word + separator, or even a single");
             Console.WriteLine("  punctuation sign (& in EN <-> ? in RU). Pressing it again toggles back.");

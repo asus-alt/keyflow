@@ -36,6 +36,7 @@ namespace KeyFlow
             _models = models;
 
             _pipeline = new KeyboardPipeline(config, detector);
+            _pipeline.WordLearned += delegate(string word) { OnWordLearned(word); };
             _hotkeys = new HotkeyWindow();
             _hotkeys.HotkeyPressed += OnHotkey;
             _hotkeys.QuitRequested += delegate { ExitApp(); };
@@ -153,7 +154,7 @@ namespace KeyFlow
                                (_config.Mode == AppConfig.ModeActive || _config.AllowHotkeysInMonitor);
             bool canToggle = _config.Enabled && _config.DoubleShiftConvertEnabled && _pipeline.CanConvertLastSegment;
             _itemConvertLastWord.Enabled = canToggle;
-            _itemConvertLastWord.Text = "Convert last segment (double Left Shift / Ctrl+Shift+F11)";
+            _itemConvertLastWord.Text = "Convert last segment (double Left Shift / Ctrl+Shift+1)";
             _itemConvertSelection.Enabled = hotkeysLive;
 
             _itemPause.Checked = _pipeline.ManualPaused;
@@ -367,10 +368,23 @@ namespace KeyFlow
             Logger.Enabled = _config.LogDecisions;
             AppConfig.SetAutostart(_config.Autostart);
             _hotkeys.RegisterHotkeys(_config);
+            // v0.8: CopyFrom replaces the word lists, re-point the detector at the new instances
+            _detector.SyncFromConfig(_config);
             _pipeline.ApplyRuntimeConfig();
             ApplyEnabledState();
             RefreshMenu();
-            Logger.Write("settings saved");
+            Logger.Write("settings saved (userWords=" + _config.UserWords.Count
+                         + ", learnedWords=" + _config.LearnedWords.Count + ")");
+        }
+
+        /// <summary>v0.8: a word was learned from an undone auto-correction; persist it.</summary>
+        private void OnWordLearned(string word)
+        {
+            SaveConfig();
+            RefreshMenu();
+            Logger.Write("user dictionary: learned '" + word + "' (total " + _config.LearnedWords.Count + ")");
+            Balloon("KeyFlow: learned word",
+                "'" + word + "' will not be auto-converted again. Settings -> User dictionary lets you review/clear learned words.");
         }
 
         private void SaveConfig()

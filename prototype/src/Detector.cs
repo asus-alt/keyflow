@@ -6,6 +6,17 @@
 //                        log10(P_ngram_L(r)) + oovPenalty  otherwise
 //   diff = score(typed, activeLayout) - score(converted, otherLayout)
 //   convert  <=>  letters >= AutoMinLetters  &&  diff < -threshold[lettersBucket]
+//
+// v0.8 rules, checked BEFORE the statistical thresholds:
+//   * userWords / learnedWords (lowercase+trim): typed is listed -> keep ("user-word");
+//     converted is listed and typed is not -> convert ("user-word-target");
+//   * short words (letters <= 3) are conservative: convert only on dictionary evidence
+//     (typed OOV in its layout AND converted a known word in the other layout,
+//     "short-word-convert"); keep when the opposite holds ("short-word-keep").
+//     When both forms are known/unknown the statistical thresholds still decide, so
+//     the measured corpus metrics do not regress.  Dictionary lookup is lowercase and
+//     treats U+0451 (yo) as U+0435 (ye): the 30k word lists often store only the
+//     plain "ye" spelling.
 using System;
 using System.Collections.Generic;
 
@@ -17,6 +28,10 @@ namespace KeyFlow
         public double[] Thresholds;
         public double OovPenalty;
         public bool UseWordDictionary;
+        /// <summary>v0.8: user words; the LIST INSTANCE is shared with AppConfig so learning is live.</summary>
+        public List<string> UserWords;
+        /// <summary>v0.8: automatically learned words; shared with AppConfig.</summary>
+        public List<string> LearnedWords;
 
         public DetectorOptions()
         {
@@ -24,6 +39,8 @@ namespace KeyFlow
             Thresholds = new double[] { 0.0, 1.0, 2.12, 2.0, 0.0, 0.0 };
             OovPenalty = -1.0;
             UseWordDictionary = true;
+            UserWords = new List<string>();
+            LearnedWords = new List<string>();
         }
 
         public static DetectorOptions FromConfig(AppConfig config)
@@ -34,6 +51,8 @@ namespace KeyFlow
             o.Thresholds = (double[])config.Thresholds.Clone();
             o.OovPenalty = config.OovPenalty;
             o.UseWordDictionary = config.UseWordDictionary;
+            o.UserWords = config.UserWords;
+            o.LearnedWords = config.LearnedWords;
             return o;
         }
     }
@@ -54,6 +73,9 @@ namespace KeyFlow
 
     public sealed class Detector
     {
+        /// <summary>v0.8: "short word" buckets use dictionary evidence before thresholds.</summary>
+        public const int ShortWordMaxLetters = 3;
+
         private readonly ModelSet _models;
         private readonly DetectorOptions _opts;
 
@@ -65,6 +87,15 @@ namespace KeyFlow
         }
 
         public DetectorOptions Options { get { return _opts; } }
+
+        /// <summary>Re-point the shared user/learned word lists after the config was replaced
+        /// (settings dialog / config reload / a newly learned word).</summary>
+        public void SyncFromConfig(AppConfig config)
+        {
+            if (config == null) return;
+            _opts.UserWords = config.UserWords;
+            _opts.LearnedWords = config.LearnedWords;
+        }
 
         public static int Bucket(int letters)
         {
@@ -117,7 +148,45 @@ namespace KeyFlow
             d.ScoreOther = Score(d.Converted, other);
             d.Diff = d.ScoreTyped - d.ScoreOther;
 
+            // ---- v0.8: explicit user dictionary wins over the statistics ----
+            //   typed is a user/learned word      -> keep ("user-word")
+            //   converted is a user/learned word  -> convert ("user-word-target")
+            if (InUserDictionary(typed))
+            {
+                d.Reason = "user-word";
+                return d;
+            }
+            if (InUserDictionary(d.Converted))
+            {
+                d.Convert = true;
+                d.Reason = "user-word-target";
+                return d;
+            }
+
             if (d.Letters < _opts.AutoMinLetters) { d.Reason = "below-min-letters"; return d; }
+
+            // ---- v0.8: short words (2-3 letters) are conservative ----
+            // Only dictionary evidence can force a decision here; when both forms are
+            // known (or both unknown) the calibrated statistical thresholds below still
+            // decide, which keeps the measured corpus metrics from regressing.
+            if (d.Letters <= ShortWordMaxLetters && _opts.UseWordDictionary)
+            {
+                bool typedKnown = IsKnownWord(typed, layout);
+                bool convertedKnown = IsKnownWord(d.Converted, other);
+                if (!typedKnown && convertedKnown)
+                {
+                    d.Convert = true;
+                    d.Reason = "short-word-convert";
+                    return d;
+                }
+                if (typedKnown && !convertedKnown)
+                {
+                    d.Convert = false;
+                    d.Reason = "short-word-keep";
+                    return d;
+                }
+            }
+
             double thr = ThresholdFor(_opts.Thresholds, d.Letters);
             if (d.Diff < -thr)
             {
@@ -129,6 +198,29 @@ namespace KeyFlow
                 d.Reason = "not-confident";
             }
             return d;
+        }
+
+        /// <summary>True when text (or its word key) is in userWords or learnedWords.</summary>
+        private bool InUserDictionary(string text)
+        {
+            return WordDictionary.Contains(_opts.UserWords, text)
+                || WordDictionary.Contains(_opts.LearnedWords, text);
+        }
+
+        /// <summary>v0.8 short-word dictionary test: every letter run of the text must be a
+        /// word of <paramref name="layout"/>. Lookup is lowercase; U+0451 is folded to U+0435.</summary>
+        private bool IsKnownWord(string text, string layout)
+        {
+            LangModel m = _models.Get(layout);
+            if (m == null || m.WordLog10 == null || m.WordLog10.Count == 0) return false;
+            List<string> runs = LayoutMap.LetterRuns(text, layout);
+            if (runs.Count == 0) return false;
+            for (int i = 0; i < runs.Count; i++)
+            {
+                string word = runs[i].ToLowerInvariant().Replace('\u0451', '\u0435');
+                if (!m.WordLog10.ContainsKey(word)) return false;
+            }
+            return true;
         }
 
         /// <summary>Force-convert on explicit user request (hotkey), independent of thresholds.</summary>

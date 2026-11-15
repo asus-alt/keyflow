@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Windows.Forms;
 
 namespace KeyFlow
 {
@@ -177,9 +178,9 @@ namespace KeyFlow
             Check(models.En.WordLog10.Count > 1000, "en dictionary loaded", "entries=" + models.En.WordLog10.Count);
             Check(models.Ru.WordLog10.Count > 1000, "ru dictionary loaded", "entries=" + models.Ru.WordLog10.Count);
 
-            // ---- [1/11] layout conversion fixtures ----
+            // ---- [1/12] layout conversion fixtures ----
             Console.WriteLine();
-            Console.WriteLine("[1/11] layout conversion (EN <-> RU <-> UK)");
+            Console.WriteLine("[1/12] layout conversion (EN <-> RU <-> UK)");
             Mark("layout conversion");
             string pairsPath = Path.Combine(testDataDir, "layout_pairs.tsv");
             int pairCount = 0;
@@ -217,9 +218,9 @@ namespace KeyFlow
             CheckEq(LayoutMap.Convert("\u041f\u0440\u0438\u0432\u0435\u0442", "ru", "en"), "Ghbdtn", "case preserved RU->EN");
             CheckEq(LayoutMap.Convert("ghbdtn? vbh", "en", "ru"), "\u043f\u0440\u0438\u0432\u0435\u0442, \u043c\u0438\u0440", "punctuation via shift+/");
 
-            // ---- [2/11] virtual-key translation ----
+            // ---- [2/12] virtual-key translation ----
             Console.WriteLine();
-            Console.WriteLine("[2/11] virtual-key -> character translation");
+            Console.WriteLine("[2/12] virtual-key -> character translation");
             Mark("VK to character");
             char ch;
             ch = LayoutMap.CharForVk(0x51, false, false, "en"); Check(ch == 'q', "Q key EN", "got " + Show(ch));
@@ -236,9 +237,9 @@ namespace KeyFlow
             ch = LayoutMap.CharForVk(0x4E, false, false, "ru"); Check(ch == '\u0442', "N key RU", "got " + Show(ch));
             ch = LayoutMap.CharForVk(0x70, false, false, "ru"); Check(ch == '\u0000', "F1 is not a character", "got " + (int)ch);
 
-            // ---- [4/11] detector on the labeled corpus ----
+            // ---- [3/12] detector on the labeled corpus ----
             Console.WriteLine();
-            Console.WriteLine("[3/11] detector on labeled corpus (held-out word forms)");
+            Console.WriteLine("[3/12] detector on labeled corpus (held-out word forms)");
             Mark("detector on corpus");
             AppConfig defaults = new AppConfig();
             DetectorOptions options = DetectorOptions.FromConfig(defaults);
@@ -271,9 +272,9 @@ namespace KeyFlow
                 else Console.WriteLine("  failures: none");
             }
 
-            // ---- [4/11] dev corpus sanity ----
+            // ---- [4/12] dev corpus sanity ----
             Console.WriteLine();
-            Console.WriteLine("[4/11] dev corpus (used for threshold tuning; informational)");
+            Console.WriteLine("[4/12] dev corpus (used for threshold tuning; informational)");
             Mark("dev corpus");
             string devCorpus = Path.Combine(testDataDir, "corpus_dev.tsv");
             if (File.Exists(devCorpus))
@@ -284,9 +285,9 @@ namespace KeyFlow
             }
             else Check(false, "testdata/corpus_dev.tsv exists", devCorpus);
 
-            // ---- [5/11] config save/load roundtrip ----
+            // ---- [5/12] config save/load roundtrip ----
             Console.WriteLine();
-            Console.WriteLine("[5/11] config save/load roundtrip");
+            Console.WriteLine("[5/12] config save/load roundtrip");
             Mark("config roundtrip");
             string tempDir = Path.Combine(Path.GetTempPath(), "keyflow-selftest-" + Guid.NewGuid().ToString("N"));
             try
@@ -319,6 +320,10 @@ namespace KeyFlow
                 c.PauseHookInGames = false;
                 c.PauseHookInGamesPollMs = 700;
                 c.ManualPaused = true;
+                c.UserWords.Add("Kuen");
+                c.UserWords.Add("ghbdtn");
+                c.LearnedWords.Add("\u043f\u0440\u0438\u0432\u0435\u0442");
+                c.LearningEnabled = false;
                 string cfgPath = Path.Combine(tempDir, "config.json");
                 c.Save(cfgPath);
                 AppConfig l = AppConfig.Load(cfgPath);
@@ -353,6 +358,11 @@ namespace KeyFlow
                 for (int i = 0; i < l.BrowserWhitelist.Count; i++)
                     if (l.BrowserWhitelist[i] == "mybrowser") browserOk = true;
                 Check(browserOk, "config.browserWhitelist roundtrip", "");
+                Check(l.UserWords.Count == 2 && l.UserWords[0] == "kuen" && l.UserWords[1] == "ghbdtn",
+                      "config.userWords roundtrip (normalized lowercase)", "count=" + l.UserWords.Count);
+                Check(l.LearnedWords.Count == 1 && l.LearnedWords[0] == "\u043f\u0440\u0438\u0432\u0435\u0442",
+                      "config.learnedWords roundtrip", "count=" + l.LearnedWords.Count);
+                Check(!l.LearningEnabled, "config.learningEnabled roundtrip", "");
 
                 AppConfig badToggle = new AppConfig();
                 badToggle.DoubleShiftWindowMs = 1;
@@ -417,6 +427,9 @@ namespace KeyFlow
                 uint defMods, defVk;
                 Check(defaultsCfg.HotkeyLastWord == "Ctrl+Shift+1" && defaultsCfg.HotkeySelection == "Ctrl+Shift+2",
                       "default hotkeys are Ctrl+Shift+1 / Ctrl+Shift+2", "");
+                Check(defaultsCfg.UserWords.Count == 0 && defaultsCfg.LearnedWords.Count == 0
+                      && defaultsCfg.LearningEnabled,
+                      "defaults: empty dictionaries and learningEnabled=true", "");
                 Check(HotkeyWindow.ParseHotkey(defaultsCfg.HotkeyLastWord, out defMods, out defVk),
                       "default toggle hotkey parses", defaultsCfg.HotkeyLastWord);
                 Check(HotkeyWindow.ParseHotkey(defaultsCfg.HotkeySelection, out defMods, out defVk),
@@ -439,10 +452,20 @@ namespace KeyFlow
                 {
                     AppConfig dlgCfg = new AppConfig();
                     dlgCfg.ExcludedProcesses.Add("notepad.exe");
+                    dlgCfg.UserWords.Add("kuen");
+                    dlgCfg.LearnedWords.Add("ghbdtn");
                     using (SettingsForm form = new SettingsForm(dlgCfg, models))
                     {
                         Check(form.Text.Length > 0 && form.Result != null && form.Result.ExcludedProcesses.Count == 1,
                             "settings dialog constructs and exposes a config copy", "");
+                        bool titleOk = false;
+                        for (int ci = 0; ci < form.Controls.Count; ci++)
+                        {
+                            Label lbl = form.Controls[ci] as Label;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.8")) titleOk = true;
+                        }
+                        Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
+                              "settings dialog exposes userWords/learnedWords and the 0.8 title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -455,9 +478,328 @@ namespace KeyFlow
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
 
-            // ---- [6/11] word buffer behaviour ----
+            // ---- [6/12] user dictionary, learning and short words (v0.8) ----
             Console.WriteLine();
-            Console.WriteLine("[6/11] word buffer (pipeline state machine, no hook installed)");
+            Console.WriteLine("[6/12] user dictionary, learning and short words (v0.8, simulated events)");
+            Mark("user dictionary + learning");
+            IntPtr fakeHwnd = (IntPtr)0x00012345; // shared with the simulated-event sections below
+            string dictTempDir = Path.Combine(Path.GetTempPath(), "keyflow-dict-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(dictTempDir);
+
+                // (a) userWords: a listed word is never auto-converted
+                Check(new Detector(models, new DetectorOptions()).Decide("kuen", "en").Convert,
+                      "userWord: without the dictionary kuen is converted (baseline)", "");
+                AppConfig userCfg = new AppConfig();
+                userCfg.UserWords.Add("Kuen");
+                userCfg.Normalize();
+                Detector userDet = new Detector(models, DetectorOptions.FromConfig(userCfg));
+                Decision dUser = userDet.Decide("kuen", "en");
+                Check(!dUser.Convert && dUser.Reason == "user-word",
+                      "userWord: a listed word is kept (reason user-word)",
+                      "convert=" + dUser.Convert + " reason=" + dUser.Reason);
+                Decision dUserUpper = userDet.Decide("KUEN", "en");
+                Check(!dUserUpper.Convert && dUserUpper.Reason == "user-word",
+                      "userWord: matching is case-insensitive", "reason=" + dUserUpper.Reason);
+
+                // (b) userWords as the conversion target: the word IS converted
+                AppConfig targetCfg = new AppConfig();
+                targetCfg.UserWords.Add("\u043f\u0440\u0438\u0432\u0435\u0442");
+                Detector targetDet = new Detector(models, DetectorOptions.FromConfig(targetCfg));
+                Decision dTarget = targetDet.Decide("ghbdtn", "en");
+                Check(dTarget.Convert && dTarget.Reason == "user-word-target"
+                      && dTarget.Converted == "\u043f\u0440\u0438\u0432\u0435\u0442",
+                      "userWord target: converted form listed and typed form not -> convert (reason user-word-target)",
+                      "convert=" + dTarget.Convert + " reason=" + dTarget.Reason
+                      + " converted=" + Show(dTarget.Converted));
+                Check(!targetDet.Decide("\u043f\u0440\u0438\u0432\u0435\u0442", "ru").Convert,
+                      "userWord target: the listed word itself is still kept", "");
+
+                // (c) learnedWords behave exactly like userWords
+                AppConfig learnedCfg = new AppConfig();
+                Check(learnedCfg.LearnWord("  Ghbdtn "), "learnedWords: LearnWord normalizes and stores the word", "");
+                Check(!learnedCfg.LearnWord("ghbdtn"), "learnedWords: the same word is not stored twice", "");
+                Check(learnedCfg.LearnedWords.Count == 1 && learnedCfg.LearnedWords[0] == "ghbdtn",
+                      "learnedWords: stored lowercase, punctuation-trimmed", Show(learnedCfg.LearnedWords[0]));
+                Detector learnedDet = new Detector(models, DetectorOptions.FromConfig(learnedCfg));
+                Decision dLearned = learnedDet.Decide("ghbdtn", "en");
+                Check(!dLearned.Convert && dLearned.Reason == "user-word",
+                      "learnedWords: a learned word is kept (reason user-word)", "reason=" + dLearned.Reason);
+                Check(learnedDet.Decide("ghbdtn?", "en").Reason == "user-word",
+                      "learnedWords: word-key match also covers a punctuation run", "");
+
+                // (d) learning is live through the shared list; SyncFromConfig after a list swap
+                AppConfig liveCfg = new AppConfig();
+                Detector liveDet = new Detector(models, DetectorOptions.FromConfig(liveCfg));
+                Check(liveDet.Decide("ghbdtn", "en").Convert, "live learning: ghbdtn converts before learning", "");
+                liveCfg.LearnWord("ghbdtn");
+                Check(!liveDet.Decide("ghbdtn", "en").Convert,
+                      "live learning: adding the word to the shared list changes the next decision", "");
+                AppConfig replacedCfg = liveCfg.Clone();
+                replacedCfg.LearnedWords.Clear();
+                replacedCfg.LearnWord("\u043f\u0440\u0438\u0432\u0435\u0442");
+                liveDet.SyncFromConfig(replacedCfg);
+                Check(liveDet.Decide("ghbdtn", "en").Convert
+                      && liveDet.Decide("ghbdtn", "en").Reason == "user-word-target",
+                      "live learning: SyncFromConfig re-points the lists after the config was replaced", "");
+
+                // (e) short words (2-3 letters): dictionary evidence only
+                AppConfig shortCfg = new AppConfig();
+                Detector shortDet = new Detector(models, DetectorOptions.FromConfig(shortCfg));
+                Decision dShortKeep = shortDet.Decide("ca", "en");
+                Check(!dShortKeep.Convert && dShortKeep.Reason == "short-word-keep",
+                      "short word: typed is a dictionary word, converted is not -> keep (reason short-word-keep)",
+                      "convert=" + dShortKeep.Convert + " reason=" + dShortKeep.Reason);
+                Decision dShortConv = shortDet.Decide("njg", "en");
+                Check(dShortConv.Convert && dShortConv.Reason == "short-word-convert"
+                      && dShortConv.Converted == "\u0442\u043e\u043f",
+                      "short word: typed is unknown, converted is a dictionary word -> convert (reason short-word-convert)",
+                      "convert=" + dShortConv.Convert + " reason=" + dShortConv.Reason
+                      + " converted=" + Show(dShortConv.Converted));
+                Decision dShortAmb = shortDet.Decide("\u043c\u0445", "ru");
+                Check(dShortAmb.Convert && dShortAmb.Reason == "confident",
+                      "short word: both forms are known -> calibrated thresholds decide, not the dictionary rule",
+                      "convert=" + dShortAmb.Convert + " reason=" + dShortAmb.Reason);
+                Decision dShortNeither = shortDet.Decide("af", "en");
+                Check(!dShortNeither.Convert && dShortNeither.Reason == "not-confident",
+                      "short word: neither form is known -> calibrated thresholds decide (keep here)",
+                      "convert=" + dShortNeither.Convert + " reason=" + dShortNeither.Reason);
+                Decision dLongWord = shortDet.Decide("ghbdtn", "en");
+                Check(dLongWord.Convert && dLongWord.Reason == "confident",
+                      "4+ letter words still use the statistical thresholds (confident)", "reason=" + dLongWord.Reason);
+                AppConfig noDictCfg = new AppConfig();
+                noDictCfg.UseWordDictionary = false;
+                Decision dNoDict = new Detector(models, DetectorOptions.FromConfig(noDictCfg)).Decide("ca", "en");
+                Check(dNoDict.Reason != "short-word-keep",
+                      "short word: the dictionary rule is off when useWordDictionary=false", "reason=" + dNoDict.Reason);
+                AppConfig shortUserCfg = new AppConfig();
+                shortUserCfg.UserWords.Add("ca");
+                Decision dShortUser = new Detector(models, DetectorOptions.FromConfig(shortUserCfg)).Decide("ca", "en");
+                Check(!dShortUser.Convert && dShortUser.Reason == "user-word",
+                      "userWord: takes priority over the short-word rule", "reason=" + dShortUser.Reason);
+
+                // (f) learning from a gesture-undo of an auto-correction
+                string dictLog = Path.Combine(dictTempDir, "learn.log");
+                Logger.Init(dictLog, true);
+                long learnClock = 12000000;
+                AppConfig learnCfg = new AppConfig();
+                learnCfg.Enabled = true;
+                learnCfg.Mode = AppConfig.ModeActive;
+                learnCfg.LogDecisions = false;
+                learnCfg.LearningEnabled = true;
+                Detector learnDet = new Detector(models, DetectorOptions.FromConfig(learnCfg));
+                RecordingCorrector recLearn = new RecordingCorrector();
+                KeyboardPipeline pipeLearn = new KeyboardPipeline(learnCfg, learnDet, recLearn,
+                    delegate { return learnClock; }, new GameDetector(learnCfg, new FakeWindowProbe()));
+                List<string> learnedEvents = new List<string>();
+                pipeLearn.WordLearned += delegate(string w) { learnedEvents.Add(w); };
+
+                FeedLetters(pipeLearn, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeLearn, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                CheckPlan(recLearn, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "learning: auto-correction happened");
+                LastSegmentRecord autoSeg = pipeLearn.PeekSegment(fakeHwnd, learnClock);
+                Check(autoSeg != null && autoSeg.AutoConverted
+                      && autoSeg.SourceText == "ghbdtn" && autoSeg.SourceLayout == "en",
+                      "learning: the segment remembers AutoConverted + SourceText",
+                      autoSeg == null ? "(null)" : "auto=" + autoSeg.AutoConverted + " src=" + Show(autoSeg.SourceText));
+                learnClock += 500;
+                DoubleShiftTap(pipeLearn, fakeHwnd, null, learnClock);
+                CheckPlan(recLearn, 1, 7, "ghbdtn ", "en", "learning: the gesture undoes the auto-correction");
+                Check(learnCfg.LearnedWords.Count == 1 && learnCfg.LearnedWords[0] == "ghbdtn",
+                      "learning: the typed word is added to learnedWords",
+                      learnCfg.LearnedWords.Count == 0 ? "(empty)" : Show(learnCfg.LearnedWords[0]));
+                Check(learnedEvents.Count == 1 && learnedEvents[0] == "ghbdtn",
+                      "learning: WordLearned is raised so the tray app persists the config", "events=" + learnedEvents.Count);
+                Check(learnDet.Decide("ghbdtn", "en").Reason == "user-word",
+                      "learning: the detector blocks the word immediately", "");
+                string learnLog = File.Exists(dictLog) ? File.ReadAllText(dictLog, Encoding.UTF8) : "";
+                Check(learnLog.Contains("learned: 'ghbdtn' will not be auto-converted again"),
+                      "learning: the log line 'learned: ...' is written", "");
+                FeedLetters(pipeLearn, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeLearn, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recLearn.Retypes.Count == 2,
+                      "learning: typing the same word again is not auto-converted", "retypes=" + recLearn.Retypes.Count);
+                DoubleShiftTap(pipeLearn, fakeHwnd, null, learnClock);
+                Check(recLearn.Retypes.Count == 3 && learnCfg.LearnedWords.Count == 1 && learnedEvents.Count == 1,
+                      "learning: a repeated gesture learns the word only once",
+                      "retypes=" + recLearn.Retypes.Count + " learned=" + learnCfg.LearnedWords.Count);
+
+                // (g) learning persists in config.json
+                string learnedPath = Path.Combine(dictTempDir, "config-learned.json");
+                learnCfg.Save(learnedPath);
+                AppConfig learnedReloaded = AppConfig.Load(learnedPath);
+                Check(learnedReloaded.LearnedWords.Count == 1 && learnedReloaded.LearnedWords[0] == "ghbdtn",
+                      "learning: learnedWords persists across save/load", "");
+                Check(!learnedReloaded.WasMigrated && learnedReloaded.Version == AppConfig.SchemaVersion,
+                      "learning: a v6 config is not migrated again", "version=" + learnedReloaded.Version);
+
+                // (h) learningEnabled=false: no learning, the word converts again
+                long offClock = 13000000;
+                AppConfig noLearnCfg = new AppConfig();
+                noLearnCfg.Enabled = true;
+                noLearnCfg.Mode = AppConfig.ModeActive;
+                noLearnCfg.LogDecisions = false;
+                noLearnCfg.LearningEnabled = false;
+                RecordingCorrector recNoLearn = new RecordingCorrector();
+                KeyboardPipeline pipeNoLearn = new KeyboardPipeline(noLearnCfg,
+                    new Detector(models, DetectorOptions.FromConfig(noLearnCfg)), recNoLearn,
+                    delegate { return offClock; }, new GameDetector(noLearnCfg, new FakeWindowProbe()));
+                FeedLetters(pipeNoLearn, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeNoLearn, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                offClock += 500;
+                DoubleShiftTap(pipeNoLearn, fakeHwnd, null, offClock);
+                Check(recNoLearn.Retypes.Count == 2 && noLearnCfg.LearnedWords.Count == 0,
+                      "learning disabled: undoing the correction learns nothing", "learned=" + noLearnCfg.LearnedWords.Count);
+                FeedLetters(pipeNoLearn, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeNoLearn, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                CheckPlan(recNoLearn, 2, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "learning disabled: the word is auto-converted again");
+
+                // (i) undoing later than LearnWindowMs does not learn
+                long lateClock = 14000000;
+                AppConfig lateCfg = new AppConfig();
+                lateCfg.Enabled = true;
+                lateCfg.Mode = AppConfig.ModeActive;
+                lateCfg.LogDecisions = false;
+                lateCfg.LearningEnabled = true;
+                RecordingCorrector recLate = new RecordingCorrector();
+                KeyboardPipeline pipeLate = new KeyboardPipeline(lateCfg,
+                    new Detector(models, DetectorOptions.FromConfig(lateCfg)), recLate,
+                    delegate { return lateClock; }, new GameDetector(lateCfg, new FakeWindowProbe()));
+                FeedLetters(pipeLate, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeLate, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                lateClock += KeyboardPipeline.LearnWindowMs + 1;
+                DoubleShiftTap(pipeLate, fakeHwnd, null, lateClock);
+                Check(recLate.Retypes.Count == 2 && lateCfg.LearnedWords.Count == 0,
+                      "learning: undoing later than LearnWindowMs learns nothing",
+                      "learned=" + lateCfg.LearnedWords.Count);
+
+                // (j) only the segment path learns: toggling a new incomplete word does not
+                long bufClock = 15000000;
+                AppConfig bufCfg = new AppConfig();
+                bufCfg.Enabled = true;
+                bufCfg.Mode = AppConfig.ModeActive;
+                bufCfg.LogDecisions = false;
+                bufCfg.LearningEnabled = true;
+                RecordingCorrector recBufLearn = new RecordingCorrector();
+                KeyboardPipeline pipeBufLearn = new KeyboardPipeline(bufCfg,
+                    new Detector(models, DetectorOptions.FromConfig(bufCfg)), recBufLearn,
+                    delegate { return bufClock; }, new GameDetector(bufCfg, new FakeWindowProbe()));
+                FeedLetters(pipeBufLearn, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeBufLearn, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                FeedLetters(pipeBufLearn, "ghb", "en", fakeHwnd, null);
+                DoubleShiftTap(pipeBufLearn, fakeHwnd, null, bufClock);
+                Check(recBufLearn.Retypes.Count == 2 && bufCfg.LearnedWords.Count == 0,
+                      "learning: the buffer path (incomplete word) never learns",
+                      "retypes=" + recBufLearn.Retypes.Count + " learned=" + bufCfg.LearnedWords.Count);
+                Logger.Init(null, true);
+
+                // (k) config schema v6: dictionary keys and the v5 -> v6 migration
+                AppConfig wordsCfg = new AppConfig();
+                wordsCfg.UserWords.Add("  Ghbdtn  ");
+                wordsCfg.UserWords.Add("ghbdtn");
+                wordsCfg.UserWords.Add("");
+                wordsCfg.UserWords.Add("Kuen");
+                wordsCfg.LearnedWords.Add("  Hello ");
+                wordsCfg.LearnedWords.Add(new string('a', WordDictionary.MaxWordLength + 1));
+                wordsCfg.Normalize();
+                Check(wordsCfg.UserWords.Count == 2 && wordsCfg.UserWords[0] == "ghbdtn"
+                      && wordsCfg.UserWords[1] == "kuen",
+                      "config: userWords normalized (lowercase, trim), deduped, empties dropped",
+                      "count=" + wordsCfg.UserWords.Count);
+                Check(wordsCfg.LearnedWords.Count == 1 && wordsCfg.LearnedWords[0] == "hello",
+                      "config: learnedWords normalized and over-long words dropped",
+                      "count=" + wordsCfg.LearnedWords.Count);
+                Check(wordsCfg.LearningEnabled, "config: learningEnabled defaults to true", "");
+
+                string v5Path = Path.Combine(dictTempDir, "config-v5.json");
+                File.WriteAllText(v5Path,
+                    "{\"version\":5,\"enabled\":false,\"mode\":\"active\",\"autoMinLetters\":3,"
+                    + "\"doubleShiftWindowMs\":350,\"excludedProcesses\":[\"notepad.exe\"],"
+                    + "\"maxAutoRetypeLength\":33}",
+                    new UTF8Encoding(false));
+                AppConfig migratedV5 = AppConfig.Load(v5Path);
+                Check(migratedV5.Version == AppConfig.SchemaVersion && migratedV5.WasMigrated,
+                      "config v5 -> v6 migration bumps the schema and flags a re-save",
+                      "version=" + migratedV5.Version);
+                Check(!migratedV5.Enabled && migratedV5.Mode == AppConfig.ModeActive
+                      && migratedV5.AutoMinLetters == 3 && migratedV5.DoubleShiftWindowMs == 350
+                      && migratedV5.MaxAutoRetypeLength == 33 && migratedV5.ExcludedProcesses.Count == 1,
+                      "config v5 -> v6 migration preserves the existing settings", "");
+                Check(migratedV5.UserWords.Count == 0 && migratedV5.LearnedWords.Count == 0
+                      && migratedV5.LearningEnabled,
+                      "config v5 -> v6 migration starts with empty dictionaries and learningEnabled=true", "");
+                migratedV5.LearnWord("ghbdtn");
+                string v6Path = Path.Combine(dictTempDir, "config-v6.json");
+                migratedV5.Save(v6Path);
+                string v6Text = File.ReadAllText(v6Path, Encoding.UTF8);
+                Check(v6Text.Contains("\"version\": " + AppConfig.SchemaVersion)
+                      && v6Text.Contains("\"userWords\"") && v6Text.Contains("\"learnedWords\"")
+                      && v6Text.Contains("\"learningEnabled\""),
+                      "config v6 writes version/userWords/learnedWords/learningEnabled", "");
+                AppConfig reloadedV6 = AppConfig.Load(v6Path);
+                Check(!reloadedV6.WasMigrated && reloadedV6.LearnedWords.Count == 1
+                      && reloadedV6.LearnedWords[0] == "ghbdtn",
+                      "config v6 reload keeps learnedWords and does not migrate again", "");
+
+                // (l) settings dialog: userWords parsing, learningEnabled checkbox, clear button
+                try
+                {
+                    AppConfig dlgWordsCfg = new AppConfig();
+                    dlgWordsCfg.UserWords.Add("kuen");
+                    dlgWordsCfg.LearnedWords.Add("ghbdtn");
+                    using (SettingsForm form2 = new SettingsForm(dlgWordsCfg, models))
+                    {
+                        bool title2Ok = false;
+                        for (int ci = 0; ci < form2.Controls.Count; ci++)
+                        {
+                            Label lbl = form2.Controls[ci] as Label;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.8")) title2Ok = true;
+                        }
+                        Check(title2Ok, "settings dialog: version title is 0.8", form2.Text);
+                        System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiClear = typeof(SettingsForm).GetField("_btnClearLearned",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        Check(fiWords != null && fiLearn != null && fiClear != null,
+                              "settings dialog: user dictionary controls exist", "");
+                        ((System.Windows.Forms.TextBox)fiWords.GetValue(form2)).Text = "  Kuen \r\n\r\n ghost ";
+                        ((System.Windows.Forms.CheckBox)fiLearn.GetValue(form2)).Checked = false;
+                        Check(((System.Windows.Forms.Button)fiClear.GetValue(form2)).Text == "Clear learned words",
+                              "settings dialog: 'Clear learned words' button exists", "");
+                        System.Reflection.MethodInfo clear = typeof(SettingsForm).GetMethod("ClearLearnedWords",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        clear.Invoke(form2, null);
+                        System.Reflection.MethodInfo save = typeof(SettingsForm).GetMethod("SaveAndClose",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        save.Invoke(form2, null);
+                        Check(form2.Result.UserWords.Count == 2 && form2.Result.UserWords[0] == "kuen"
+                              && form2.Result.UserWords[1] == "ghost",
+                              "settings dialog: userWords text parsed and normalized",
+                              "count=" + form2.Result.UserWords.Count);
+                        Check(!form2.Result.LearningEnabled,
+                              "settings dialog: learningEnabled saved from the checkbox", "");
+                        Check(form2.Result.LearnedWords.Count == 0,
+                              "settings dialog: 'Clear learned words' empties learnedWords", "");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Check(false, "settings dialog: user dictionary controls work", ex.GetType().Name + ": " + ex.Message);
+                }
+            }
+            finally
+            {
+                Logger.Init(null, true);
+                try { if (Directory.Exists(dictTempDir)) Directory.Delete(dictTempDir, true); } catch { }
+            }
+
+            // ---- [7/12] word buffer behaviour ----
+            Console.WriteLine();
+            Console.WriteLine("[7/12] word buffer (pipeline state machine, no hook installed)");
             Mark("word buffer");
             WordBuffer wb = new WordBuffer();
             string word = "ghbdtn";
@@ -474,9 +816,9 @@ namespace KeyFlow
             wb.Reset();
             Check(!wb.Dropped, "reset clears overflow flag", "");
 
-            // ---- [8/11] JSON + hotkey parsing ----
+            // ---- [8/12] JSON + hotkey parsing ----
             Console.WriteLine();
-            Console.WriteLine("[7/11] JSON reader/writer and hotkey parsing");
+            Console.WriteLine("[8/12] JSON reader/writer and hotkey parsing");
             Mark("JSON + hotkeys");
             string js = "{\"a\":[1,2.5,true,null,\"x\\n\\\"y\\\"\"],\"b\":{\"c\":-3e2},\"d\":\"\\u0439\"}";
             object parsed = Json.Parse(js);
@@ -500,15 +842,18 @@ namespace KeyFlow
             Check(!HotkeyWindow.ParseHotkey("F25", out mods, out vk), "reject F25", "");
             Check(!HotkeyWindow.ParseHotkey("Ctrl+NoSuchKey", out mods, out vk), "reject unknown key name", "");
 
-            // ---- [8/11] pipeline integration (simulated key events) ----
+            // ---- [9/12] pipeline integration (simulated key events) ----
             Console.WriteLine();
-            Console.WriteLine("[8/11] pipeline integration (simulated key events; hook not installed, no input sent)");
+            Console.WriteLine("[9/12] pipeline integration (simulated key events; hook not installed, no input sent)");
             Mark("pipeline integration");
-            IntPtr fakeHwnd = (IntPtr)0x00012345;
             AppConfig pipeCfg = new AppConfig();
             pipeCfg.Enabled = true;
             pipeCfg.Mode = AppConfig.ModeActive;
             pipeCfg.LogDecisions = false;
+            // v0.8: these regression tests must not learn words (dedicated learning tests use
+            // their own config with learningEnabled=true); otherwise an undone auto-correction
+            // here would silently teach the shared detector.
+            pipeCfg.LearningEnabled = false;
             Detector pipeDetector = new Detector(models, DetectorOptions.FromConfig(pipeCfg));
             RecordingCorrector rec = new RecordingCorrector();
             KeyboardPipeline pipe = new KeyboardPipeline(pipeCfg, pipeDetector, rec);
@@ -675,6 +1020,15 @@ namespace KeyFlow
             pipeShiftLead.ToggleLastSegment(fakeHwnd, null);
             CheckPlan(recShiftLead, 1, 4, ">kf ", "en", "toggle after that restores '>kf '");
 
+            // gesture path: '>' + "kf" then double Left Shift, without pressing a space first
+            RecordingCorrector recShiftLead2 = new RecordingCorrector();
+            KeyboardPipeline pipeShiftLead2 = new KeyboardPipeline(pipeCfg, pipeDetector, recShiftLead2);
+            pipeShiftLead2.HandleKeyDown(Native.VK_OEM_PERIOD, true, false, "en", fakeHwnd, false, null);
+            FeedLetters(pipeShiftLead2, "kf", "en", fakeHwnd, null);
+            DoubleShiftTap(pipeShiftLead2, fakeHwnd, null, 1000);
+            CheckPlan(recShiftLead2, 0, 3, expectedShiftLead, "ru",
+                      "double-Shift converts '>' together with the word (no space needed)");
+
             // disabled pipeline
             AppConfig offCfg = pipeCfg.Clone();
             offCfg.Enabled = false;
@@ -701,9 +1055,9 @@ namespace KeyFlow
             Check(hotOk, "hotkey toggle returns true", "");
             CheckPlan(recHot, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "hotkey toggle retypes the buffer");
 
-            // ---- [9/11] double Left Shift layout toggle ----
+            // ---- [10/12] double Left Shift layout toggle ----
             Console.WriteLine();
-            Console.WriteLine("[9/11] double Left Shift layout toggle (simulated key events, no hook, no input)");
+            Console.WriteLine("[10/12] double Left Shift layout toggle (simulated key events, no hook, no input)");
             Mark("double-shift toggle");
 
             // gesture recognition (same detector as v0.2)
@@ -996,9 +1350,9 @@ namespace KeyFlow
             Check(longSeg != null && longSeg.Text == "ghbdtn",
                   "too-long auto-correction: segment is still recorded", longSeg == null ? "(null)" : longSeg.Text);
 
-            // ---- [10/11] game auto-detection ----
+            // ---- [11/12] game auto-detection ----
             Console.WriteLine();
-            Console.WriteLine("[10/11] game auto-detection (fake window probe, no real games)");
+            Console.WriteLine("[11/12] game auto-detection (fake window probe, no real games)");
             Mark("game auto-detection");
             IntPtr gameHwnd = (IntPtr)0x00022222;
             AppConfig gameCfg = new AppConfig();
@@ -1054,9 +1408,9 @@ namespace KeyFlow
             PressVk(pipeGame, Native.VK_SPACE, false, "en", fakeHwnd, "chrome.exe");
             CheckPlan(recGame, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "non-game window in the same pipeline still converts");
 
-            // ---- [11/11] hook unload in games + manual pause (fake hook) ----
+            // ---- [12/12] hook unload in games + manual pause (fake hook) ----
             Console.WriteLine();
-            Console.WriteLine("[11/11] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
+            Console.WriteLine("[12/12] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
             Mark("hook suspend/pause");
 
             long hookClock = 9000000;
