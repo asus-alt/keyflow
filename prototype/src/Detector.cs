@@ -73,8 +73,10 @@ namespace KeyFlow
 
     public sealed class Detector
     {
-        /// <summary>How much better the other layout must score for a single letter to convert.</summary>
-        public const double SingleLetterMargin = 2.5;
+        /// <summary>A single letter is a real word of the language only if log10 P(word) is above this.
+        /// Real RU single-letter words: я, в, и, с, у, а, о, к, п. Real EN ones: i, a.
+        /// Everything below is noise from the frequency list (letters counted in subtitles).</summary>
+        public const double SingleLetterWordLog10 = -3.0;
         /// <summary>v0.8: "short word" buckets use dictionary evidence before thresholds.</summary>
         public const int ShortWordMaxLetters = 3;
 
@@ -181,7 +183,12 @@ namespace KeyFlow
                     d.Reason = "single-letter-keep";
                     return d;
                 }
-                if (d.Diff < -SingleLetterMargin)
+                // Convert when the typed letter is NOT a real word of its own language and the
+                // other layout's letter IS a real (frequent) word: EN "f" -> RU "а" converts,
+                // while "a"/"i" (real EN words) and RU "я"/"в"/"и" stay put.
+                bool typedIsWord = IsCommonSingleLetter(typed, layout);
+                bool convertedIsWord = IsCommonSingleLetter(d.Converted, other);
+                if (!typedIsWord && convertedIsWord)
                 {
                     d.Convert = true;
                     d.Reason = "single-letter-convert";
@@ -226,6 +233,17 @@ namespace KeyFlow
                 d.Reason = "not-confident";
             }
             return d;
+        }
+
+        /// <summary>True when a single letter is a real, frequent word of the language.</summary>
+        private bool IsCommonSingleLetter(string letter, string layout)
+        {
+            LangModel m = _models.Get(layout);
+            if (m == null || m.WordLog10 == null || string.IsNullOrEmpty(letter)) return false;
+            string key = letter.ToLowerInvariant().Replace('\u0451', '\u0435');
+            double lp;
+            if (!m.WordLog10.TryGetValue(key, out lp)) return false;
+            return lp > SingleLetterWordLog10;
         }
 
         /// <summary>True when text (or its word key) is in userWords or learnedWords.</summary>

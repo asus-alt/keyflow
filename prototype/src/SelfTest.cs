@@ -1170,6 +1170,51 @@ namespace KeyFlow
             Check(!singleDet.Decide("C++", "en").Convert, "detector: 'C++' (letter + symbols) is never converted", "");
             Check(!singleDet.Decide("v[", "en").Convert, "detector: 'v[' (letter + symbol) is never converted", "");
 
+            // v0.10.1: EVERY single letter is covered explicitly (26 EN + 33 RU)
+            string[] singleConvertEn = new string[] { "b", "c", "d", "e", "f", "g", "j", "r", "z" };
+            string[] singleKeepEn = new string[] { "a", "h", "i", "k", "l", "m", "n", "o", "p", "q", "s", "t", "u", "v", "w", "x", "y" };
+            Check(singleConvertEn.Length + singleKeepEn.Length == 26,
+                  "single-letter table covers all 26 EN letters",
+                  "convert=" + singleConvertEn.Length + " keep=" + singleKeepEn.Length);
+            for (int si = 0; si < singleConvertEn.Length; si++)
+            {
+                Decision sd = singleDet.Decide(singleConvertEn[si], "en");
+                Check(sd.Convert && sd.Reason == "single-letter-convert",
+                      "single EN '" + singleConvertEn[si] + "' converts to RU",
+                      "reason=" + sd.Reason + " converted=" + sd.Converted);
+            }
+            for (int si = 0; si < singleKeepEn.Length; si++)
+            {
+                Decision sd = singleDet.Decide(singleKeepEn[si], "en");
+                Check(!sd.Convert, "single EN '" + singleKeepEn[si] + "' stays", "reason=" + sd.Reason);
+            }
+            Check(singleDet.Decide("f", "en").Converted == "\u0430", "single 'f' -> RU 'а'",
+                  singleDet.Decide("f", "en").Converted);
+            Check(singleDet.Decide("e", "en").Converted == "\u0443", "single 'e' -> RU 'у'",
+                  singleDet.Decide("e", "en").Converted);
+
+            string[] singleConvertRu = new string[] { "\u0444", "\u0448" }; // ф -> a, ш -> i
+            string[] singleKeepRu = new string[] {
+                "\u0430", "\u0431", "\u0432", "\u0433", "\u0434", "\u0435", "\u0436", "\u0437",
+                "\u0438", "\u0439", "\u043a", "\u043b", "\u043c", "\u043d", "\u043e", "\u043f",
+                "\u0440", "\u0441", "\u0442", "\u0443", "\u0445", "\u0446", "\u0447", "\u0449",
+                "\u044a", "\u044b", "\u044c", "\u044d", "\u044e", "\u044f", "\u0451" };
+            Check(singleConvertRu.Length + singleKeepRu.Length == 33,
+                  "single-letter table covers all 33 RU letters",
+                  "convert=" + singleConvertRu.Length + " keep=" + singleKeepRu.Length);
+            for (int si = 0; si < singleConvertRu.Length; si++)
+            {
+                Decision sd = singleDet.Decide(singleConvertRu[si], "ru");
+                Check(sd.Convert && sd.Reason == "single-letter-convert",
+                      "single RU '" + singleConvertRu[si] + "' converts to EN",
+                      "reason=" + sd.Reason + " converted=" + sd.Converted);
+            }
+            for (int si = 0; si < singleKeepRu.Length; si++)
+            {
+                Decision sd = singleDet.Decide(singleKeepRu[si], "ru");
+                Check(!sd.Convert, "single RU '" + singleKeepRu[si] + "' stays", "reason=" + sd.Reason);
+            }
+
             RecordingCorrector recSingle = new RecordingCorrector();
             KeyboardPipeline pipeSingle = new KeyboardPipeline(pipeCfg, pipeDetector, recSingle);
             FeedLetters(pipeSingle, "b", "en", fakeHwnd, null);
