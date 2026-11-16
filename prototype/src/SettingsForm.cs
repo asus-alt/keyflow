@@ -59,7 +59,7 @@ namespace KeyFlow
 
             int y = 8;
             Label title = new Label();
-            title.Text = "KeyFlow 0.9 - keyboard layout auto-switcher (prototype)";
+            title.Text = "KeyFlow 0.10 - keyboard layout auto-switcher (prototype)";
             title.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             title.SetBounds(12, y, 520, 22);
             Controls.Add(title);
@@ -86,7 +86,7 @@ namespace KeyFlow
             GroupBox g2 = NewGroup("Detection (score = log10 P(typed) - log10 P(converted))", 12, y, 536, 160);
             Controls.Add(g2);
             NewLabel(g2, "Min letters:", 12, 22, 90);
-            _numMinLetters = NewNum(g2, 105, 19, 2, 6, _cfg.AutoMinLetters, 60, 0);
+            _numMinLetters = NewNum(g2, 105, 19, 1, 6, _cfg.AutoMinLetters, 60, 0);
             NewLabel(g2, "Max auto retype:", 200, 22, 110);
             _numMaxRetype = NewNum(g2, 315, 19, 1, 120, _cfg.MaxAutoRetypeLength, 60, 0);
             NewLabel(g2, "OOV penalty:", 400, 22, 90);

@@ -35,7 +35,7 @@ namespace KeyFlow
 
         public DetectorOptions()
         {
-            AutoMinLetters = 2;
+            AutoMinLetters = 1;
             Thresholds = new double[] { 0.0, 1.0, 2.12, 2.0, 0.0, 0.0 };
             OovPenalty = -1.0;
             UseWordDictionary = true;
@@ -73,6 +73,8 @@ namespace KeyFlow
 
     public sealed class Detector
     {
+        /// <summary>How much better the other layout must score for a single letter to convert.</summary>
+        public const double SingleLetterMargin = 2.5;
         /// <summary>v0.8: "short word" buckets use dictionary evidence before thresholds.</summary>
         public const int ShortWordMaxLetters = 3;
 
@@ -164,6 +166,32 @@ namespace KeyFlow
             }
 
             if (d.Letters < _opts.AutoMinLetters) { d.Reason = "below-min-letters"; return d; }
+
+            // ---- v0.10: a single letter needs strong statistical evidence ----
+            // One character carries almost no context, so the normal thresholds are useless.
+            // A single letter is converted only when the other layout's letter is MUCH more
+            // likely (>= SingleLetterMargin orders of magnitude): EN "b" -> RU "и" converts,
+            // while "a", "i", "s", "я", "в" and similar stay put.
+            if (d.Letters == 1)
+            {
+                // Only a pure single letter ("b") may convert. Tokens like "C++", "v[", "a1"
+                // mix a letter with symbols (code, URLs, emoticons) and must never be touched.
+                if (typed.Length > 1)
+                {
+                    d.Reason = "single-letter-keep";
+                    return d;
+                }
+                if (d.Diff < -SingleLetterMargin)
+                {
+                    d.Convert = true;
+                    d.Reason = "single-letter-convert";
+                }
+                else
+                {
+                    d.Reason = "single-letter-keep";
+                }
+                return d;
+            }
 
             // ---- v0.8: short words (2-3 letters) are conservative ----
             // Only dictionary evidence can force a decision here; when both forms are

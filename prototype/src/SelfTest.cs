@@ -458,6 +458,22 @@ namespace KeyFlow
                       "config migration keeps custom hotkeys",
                       customHotkeys.HotkeyLastWord + " / " + customHotkeys.HotkeySelection);
 
+                // v7 -> v8: single letters become convertible; only the old default is raised
+                string v7Default = Path.Combine(tempDir, "config-v7-default.json");
+                File.WriteAllText(v7Default,
+                    "{\"version\":7,\"enabled\":true,\"mode\":\"active\",\"autoMinLetters\":2}",
+                    new UTF8Encoding(false));
+                AppConfig v8a = AppConfig.Load(v7Default);
+                Check(v8a.Version == AppConfig.SchemaVersion && v8a.WasMigrated && v8a.AutoMinLetters == 1,
+                      "config v7->v8 migration lowers autoMinLetters 2 -> 1", "min=" + v8a.AutoMinLetters);
+                string v7CustomMin = Path.Combine(tempDir, "config-v7-custom-min.json");
+                File.WriteAllText(v7CustomMin,
+                    "{\"version\":7,\"enabled\":true,\"mode\":\"active\",\"autoMinLetters\":3}",
+                    new UTF8Encoding(false));
+                AppConfig v8b = AppConfig.Load(v7CustomMin);
+                Check(v8b.AutoMinLetters == 3, "config v7->v8 migration keeps a custom autoMinLetters",
+                      "min=" + v8b.AutoMinLetters);
+
                 AppConfig defaultsCfg = new AppConfig();
                 uint defMods, defVk;
                 Check(defaultsCfg.HotkeyLastWord == "Ctrl+Shift+1" && defaultsCfg.HotkeySelection == "Ctrl+Shift+2",
@@ -514,10 +530,10 @@ namespace KeyFlow
                         for (int ci = 0; ci < form.Controls.Count; ci++)
                         {
                             Label lbl = form.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.9")) titleOk = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.10")) titleOk = true;
                         }
                         Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
-                              "settings dialog exposes userWords/learnedWords and the 0.9 title", form.Text);
+                              "settings dialog exposes userWords/learnedWords and the 0.10 title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -803,9 +819,11 @@ namespace KeyFlow
                     + "\"userWords\":[\"kuen\"],\"learnedWords\":[\"ghbdtn\"]}",
                     new UTF8Encoding(false));
                 AppConfig migratedV6ToV7 = AppConfig.Load(v6ToV7Path);
-                Check(migratedV6ToV7.Version == 7 && migratedV6ToV7.WasMigrated,
+                Check(migratedV6ToV7.Version == AppConfig.SchemaVersion && migratedV6ToV7.WasMigrated,
                       "config v6 -> v7 migration bumps the schema and flags a re-save",
                       "version=" + migratedV6ToV7.Version);
+                Check(migratedV6ToV7.AutoMinLetters == 3,
+                      "config v6 migration keeps an explicit autoMinLetters=3", "min=" + migratedV6ToV7.AutoMinLetters);
                 Check(migratedV6ToV7.UiaEnabled && migratedV6ToV7.UiaGating == AppConfig.UiaGatingPassword
                       && migratedV6ToV7.UiaTimeoutMs == AppConfig.DefaultUiaTimeoutMs,
                       "config v6 -> v7 migration adds safe UIA defaults (enabled/password/80)",
@@ -841,9 +859,9 @@ namespace KeyFlow
                         for (int ci = 0; ci < form2.Controls.Count; ci++)
                         {
                             Label lbl = form2.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.9")) title2Ok = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.10")) title2Ok = true;
                         }
-                        Check(title2Ok, "settings dialog: version title is 0.9", form2.Text);
+                        Check(title2Ok, "settings dialog: version title is 0.10", form2.Text);
                         System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                         System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",
@@ -1142,6 +1160,24 @@ namespace KeyFlow
             DoubleShiftTap(pipeShiftLead2, fakeHwnd, null, 1000);
             CheckPlan(recShiftLead2, 0, 3, expectedShiftLead, "ru",
                       "double-Shift converts '>' together with the word (no space needed)");
+
+            // v0.10: single letters convert only on dictionary evidence ("b" -> "и")
+            Detector singleDet = new Detector(models, DetectorOptions.FromConfig(pipeCfg));
+            Check(singleDet.Decide("b", "en").Convert, "detector: single 'b' converts to 'и'", "");
+            Check(!singleDet.Decide("a", "en").Convert, "detector: single 'a' stays (EN word)", "");
+            Check(!singleDet.Decide("\u044f", "ru").Convert, "detector: single 'я' stays (RU word)", "");
+            Check(!singleDet.Decide("\u0432", "ru").Convert, "detector: single 'в' stays (RU word)", "");
+            Check(!singleDet.Decide("C++", "en").Convert, "detector: 'C++' (letter + symbols) is never converted", "");
+            Check(!singleDet.Decide("v[", "en").Convert, "detector: 'v[' (letter + symbol) is never converted", "");
+
+            RecordingCorrector recSingle = new RecordingCorrector();
+            KeyboardPipeline pipeSingle = new KeyboardPipeline(pipeCfg, pipeDetector, recSingle);
+            FeedLetters(pipeSingle, "b", "en", fakeHwnd, null);
+            PressVk(pipeSingle, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            CheckPlan(recSingle, 0, 1, "\u0438", "ru", "pipeline: 'b' + space converts to 'и'");
+            FeedLetters(pipeSingle, "a", "en", fakeHwnd, null);
+            PressVk(pipeSingle, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(recSingle.Retypes.Count == 1, "pipeline: 'a' + space is kept", "retypes=" + recSingle.Retypes.Count);
 
             // disabled pipeline
             AppConfig offCfg = pipeCfg.Clone();
@@ -1656,7 +1692,7 @@ namespace KeyFlow
                       "uia: default gating is password-only", uiaDefaults.UiaGating);
                 Check(uiaDefaults.UiaTimeoutMs == AppConfig.DefaultUiaTimeoutMs,
                       "uia: default timeout is 80 ms", "got " + uiaDefaults.UiaTimeoutMs);
-                Check(AppConfig.SchemaVersion == 7, "uia: config schema version is 7", "got " + AppConfig.SchemaVersion);
+                Check(AppConfig.SchemaVersion == 8, "uia: config schema version is 8", "got " + AppConfig.SchemaVersion);
                 IContextProbe defaultProbe = UiaContext.CreateDefaultProbe(new AppConfig());
                 Check(defaultProbe is CachedContextProbe, "uia: the production probe is cached",
                       defaultProbe == null ? "(null)" : defaultProbe.GetType().Name);
@@ -1992,6 +2028,8 @@ namespace KeyFlow
         {
             ModelSet models = ModelSet.Load(modelPath);
             AppConfig cfg = new AppConfig();
+            try { cfg = AppConfig.Load(AppConfig.EffectiveConfigPath); }
+            catch (Exception) { cfg = new AppConfig(); }
             Detector detector = new Detector(models, DetectorOptions.FromConfig(cfg));
             Decision d = detector.Decide(text, layout);
             Console.WriteLine("layout=" + layout + " typed=\"" + text + "\" letters=" + d.Letters);

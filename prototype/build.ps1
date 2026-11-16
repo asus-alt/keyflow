@@ -1,7 +1,7 @@
 # build.ps1 -- compile KeyFlow with the .NET Framework 4.8 csc.exe and run the selftest.
 # No .NET SDK / MSBuild / NuGet is required.
 #
-# v0.9 produces TWO binaries from the same sources (0.9: UI Automation context gating,
+# v0.10 produces TWO binaries from the same sources (0.9: UI Automation context gating,
 # config schema v7; 0.8: user word dictionary, learning from corrections, conservative
 # short words). The UIA assemblies are referenced directly from the GAC -- no NuGet,
 # no .NET SDK.

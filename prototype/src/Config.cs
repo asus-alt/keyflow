@@ -20,7 +20,7 @@ namespace KeyFlow
     {
         public const string ModeMonitor = "monitor";
         public const string ModeActive = "active";
-        public const int SchemaVersion = 7;
+        public const int SchemaVersion = 8;
 
         // ---- v0.9: UI Automation context gating (see UiaContext.cs) ----
         /// <summary>uiaGating=password: only password fields are protected.</summary>
@@ -37,7 +37,7 @@ namespace KeyFlow
         public bool WasMigrated = false;
         public bool Enabled = true;
         public string Mode = ModeMonitor;           // monitor (safe, no input) | active
-        public int AutoMinLetters = 2;
+        public int AutoMinLetters = 1;
         public double[] Thresholds = new double[] { 0.0, 1.0, 2.12, 2.0, 0.0, 0.0 };
         public double OovPenalty = -1.0;
         public bool UseWordDictionary = true;
@@ -197,7 +197,7 @@ namespace KeyFlow
         {
             if (Mode != ModeActive) Mode = ModeMonitor;
             if (Version < SchemaVersion) Version = SchemaVersion;
-            if (AutoMinLetters < 2) AutoMinLetters = 2;
+            if (AutoMinLetters < 1) AutoMinLetters = 1;
             if (AutoMinLetters > 6) AutoMinLetters = 6;
             if (Thresholds == null || Thresholds.Length != 6)
             {
@@ -541,6 +541,10 @@ namespace KeyFlow
                 if (string.Equals(c.HotkeySelection, "Ctrl+Shift+F12", StringComparison.OrdinalIgnoreCase))
                     c.HotkeySelection = "Ctrl+Shift+2";
             }
+
+            // v7 -> v8 migration: single letters became convertible (dictionary-gated).
+            // Only the old default (2) is raised to 1; an explicit user value is kept.
+            if (loadedVersion < 8 && c.AutoMinLetters == 2) c.AutoMinLetters = 1;
 
             bool wasOld = loadedVersion < SchemaVersion;
             c.Version = SchemaVersion;
