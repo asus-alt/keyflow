@@ -10,6 +10,8 @@
 // v0.8 rules, checked BEFORE the statistical thresholds:
 //   * userWords / learnedWords (lowercase+trim): typed is listed -> keep ("user-word");
 //     converted is listed and typed is not -> convert ("user-word-target");
+//     v0.11: matching is by STEM as well as exactly (src/Stemmer.cs, src/WordDictionary.cs),
+//     so one added word protects all of its forms; single letters and digits stay exact.
 //   * short words (letters <= 3) are conservative: convert only on dictionary evidence
 //     (typed OOV in its layout AND converted a known word in the other layout,
 //     "short-word-convert"); keep when the opposite holds ("short-word-keep").
@@ -93,12 +95,14 @@ namespace KeyFlow
         public DetectorOptions Options { get { return _opts; } }
 
         /// <summary>Re-point the shared user/learned word lists after the config was replaced
-        /// (settings dialog / config reload / a newly learned word).</summary>
+        /// (settings dialog / config reload / a newly learned word) and warm the stem cache
+        /// for the whole dictionary (v0.11).</summary>
         public void SyncFromConfig(AppConfig config)
         {
             if (config == null) return;
             _opts.UserWords = config.UserWords;
             _opts.LearnedWords = config.LearnedWords;
+            WordDictionary.SyncFromConfig(config);
         }
 
         public static int Bucket(int letters)
@@ -246,16 +250,18 @@ namespace KeyFlow
             return lp > SingleLetterWordLog10;
         }
 
-        /// <summary>True when text (or its word key) is in userWords or learnedWords.</summary>
+        /// <summary>True when text (or its word key) is in userWords or learnedWords, by exact
+        /// match or by stem (v0.11 word forms).</summary>
         private bool InUserDictionary(string text)
         {
-            return WordDictionary.Contains(_opts.UserWords, text)
-                || WordDictionary.Contains(_opts.LearnedWords, text);
+            return WordDictionary.ContainsStem(_opts.UserWords, text)
+                || WordDictionary.ContainsStem(_opts.LearnedWords, text);
         }
 
         /// <summary>v0.8 short-word dictionary test: every letter run of the text must be a
-        /// word of <paramref name="layout"/>. Lookup is lowercase; U+0451 is folded to U+0435.</summary>
-        private bool IsKnownWord(string text, string layout)
+        /// word of <paramref name="layout"/>. Lookup is lowercase; U+0451 is folded to U+0435.
+        /// v0.11: also used by the stuck-Shift normalization (StuckShift.Suggest).</summary>
+        public bool IsKnownWord(string text, string layout)
         {
             LangModel m = _models.Get(layout);
             if (m == null || m.WordLog10 == null || m.WordLog10.Count == 0) return false;

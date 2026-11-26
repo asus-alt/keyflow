@@ -24,6 +24,7 @@ namespace KeyFlow
         private ToolStripMenuItem _itemPause;
         private ToolStripMenuItem _itemConvertLastWord;
         private ToolStripMenuItem _itemConvertSelection;
+        private ToolStripMenuItem _itemAddWord;
         private ToolStripMenuItem _itemExceptions;
         private ToolStripMenuItem _itemGames;
         private ToolStripMenuItem _itemStatus;
@@ -37,6 +38,7 @@ namespace KeyFlow
 
             _pipeline = new KeyboardPipeline(config, detector);
             _pipeline.WordLearned += delegate(string word) { OnWordLearned(word); };
+            _pipeline.WordAddedToDictionary += delegate(string word) { OnWordAddedToDictionary(word); };
             _hotkeys = new HotkeyWindow();
             _hotkeys.HotkeyPressed += OnHotkey;
             _hotkeys.QuitRequested += delegate { ExitApp(); };
@@ -96,6 +98,8 @@ namespace KeyFlow
             _itemConvertLastWord.Click += delegate { DoConvertLastWord(); };
             _itemConvertSelection = new ToolStripMenuItem("Convert selection (clipboard)");
             _itemConvertSelection.Click += delegate { DoConvertSelection(); };
+            _itemAddWord = new ToolStripMenuItem("Add word to dictionary");
+            _itemAddWord.Click += delegate { DoAddWordToDictionary(); };
 
             _itemExceptions = new ToolStripMenuItem("Exceptions (excluded applications)");
             _itemGames = new ToolStripMenuItem("Games (never auto-converted)");
@@ -119,6 +123,7 @@ namespace KeyFlow
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_itemConvertLastWord);
             _menu.Items.Add(_itemConvertSelection);
+            _menu.Items.Add(_itemAddWord);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_itemExceptions);
             _menu.Items.Add(_itemGames);
@@ -156,6 +161,10 @@ namespace KeyFlow
             _itemConvertLastWord.Enabled = canToggle;
             _itemConvertLastWord.Text = "Convert last segment (double Left Shift / Ctrl+Shift+1)";
             _itemConvertSelection.Enabled = hotkeysLive;
+            // v0.11: the add-word action reads the selection with Ctrl+C, so it needs the
+            // same "input is allowed in this mode" gate as the convert-selection hotkey.
+            _itemAddWord.Enabled = hotkeysLive;
+            _itemAddWord.Text = "Add word to dictionary (" + _config.HotkeyAddWord + ")";
 
             _itemPause.Checked = _pipeline.ManualPaused;
             _itemPause.Text = _pipeline.ManualPaused ? "Resume KeyFlow (loads hook)" : "Pause KeyFlow (suspends hook)";
@@ -278,6 +287,7 @@ namespace KeyFlow
         {
             if (id == HotkeyWindow.IdLastWord) DoConvertLastWord();
             else if (id == HotkeyWindow.IdSelection) DoConvertSelection();
+            else if (id == HotkeyWindow.IdAddWord) DoAddWordToDictionary();
         }
 
         private void DoConvertLastWord()
@@ -304,6 +314,32 @@ namespace KeyFlow
         {
             string converted = _pipeline.ConvertSelection();
             if (converted == null) Balloon("KeyFlow", "Convert selection failed or nothing was selected. See the log.");
+        }
+
+        /// <summary>v0.11: Ctrl+Shift+3 / tray: add the selection (or the last word) to userWords.</summary>
+        private void DoAddWordToDictionary()
+        {
+            if (!_config.Enabled)
+            {
+                Balloon("KeyFlow", "KeyFlow is disabled.");
+                return;
+            }
+            string selectionError = null;
+            string word = _pipeline.AddWordToDictionary(delegate
+            {
+                // real clipboard access; --selftest injects its own delegate instead
+                return Corrector.CopySelectionText(out selectionError);
+            });
+            if (word == null)
+            {
+                string reason = _config.Mode == AppConfig.ModeActive || _config.AllowHotkeysInMonitor
+                    ? "Nothing was added: no selection and no last word, or the word is already protected. See the log."
+                    : "Monitor mode does not send Ctrl+C. Enable 'Allow hotkeys in monitor mode' or switch to ACTIVE mode.";
+                if (selectionError != null) reason += " (" + selectionError + ")";
+                Balloon("KeyFlow", reason);
+                return;
+            }
+            Balloon("KeyFlow: dictionary", "'" + word + "' added to userWords (all word forms are protected now).");
         }
 
         private void AddCurrentGame(bool add)
@@ -375,6 +411,14 @@ namespace KeyFlow
             RefreshMenu();
             Logger.Write("settings saved (userWords=" + _config.UserWords.Count
                          + ", learnedWords=" + _config.LearnedWords.Count + ")");
+        }
+
+        /// <summary>v0.11: a word was added to userWords; persist the config.</summary>
+        private void OnWordAddedToDictionary(string word)
+        {
+            SaveConfig();
+            RefreshMenu();
+            Logger.Write("user dictionary: added '" + word + "' (total " + _config.UserWords.Count + ")");
         }
 
         /// <summary>v0.8: a word was learned from an undone auto-correction; persist it.</summary>

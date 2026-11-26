@@ -9,6 +9,8 @@ namespace KeyFlow
     {
         public const int IdLastWord = 1;
         public const int IdSelection = 2;
+        /// <summary>v0.11: add the selection (or the last word) to userWords.</summary>
+        public const int IdAddWord = 3;
         private const uint MOD_NOREPEAT = 0x4000;
 
         private readonly List<int> _registered = new List<int>();
@@ -49,23 +51,37 @@ namespace KeyFlow
         {
             UnregisterAll();
             if (config == null || !config.HotkeysEnabled) return;
-            uint mods, vk;
-            if (ParseHotkey(config.HotkeyLastWord, out mods, out vk))
-            {
-                if (Native.RegisterHotKey(Handle, IdLastWord, mods | MOD_NOREPEAT, vk))
-                    _registered.Add(IdLastWord);
-                else
-                    Logger.Write("WARN RegisterHotKey(" + config.HotkeyLastWord + ") failed, error=" + Native.LastError());
-            }
-            else Logger.Write("WARN cannot parse hotkey '" + config.HotkeyLastWord + "'");
+            List<string> registeredSpecs = new List<string>();
+            TryRegister(IdLastWord, config.HotkeyLastWord, registeredSpecs);
+            TryRegister(IdSelection, config.HotkeySelection, registeredSpecs);
+            // v0.11: the add-word hotkey. Registering the same combination twice always
+            // fails (Win32 error 1409), so a spec shared by two actions is registered once.
+            TryRegister(IdAddWord, config.HotkeyAddWord, registeredSpecs);
+        }
 
-            if (config.HotkeyLastWord != config.HotkeySelection && ParseHotkey(config.HotkeySelection, out mods, out vk))
+        private void TryRegister(int id, string spec, List<string> registeredSpecs)
+        {
+            if (string.IsNullOrEmpty(spec)) return;
+            for (int i = 0; i < registeredSpecs.Count; i++)
             {
-                if (Native.RegisterHotKey(Handle, IdSelection, mods | MOD_NOREPEAT, vk))
-                    _registered.Add(IdSelection);
-                else
-                    Logger.Write("WARN RegisterHotKey(" + config.HotkeySelection + ") failed, error=" + Native.LastError());
+                if (string.Equals(registeredSpecs[i], spec, StringComparison.OrdinalIgnoreCase))
+                {
+                    Logger.Write("hotkey '" + spec + "' is used by more than one action; registered once");
+                    return;
+                }
             }
+            uint mods, vk;
+            if (!ParseHotkey(spec, out mods, out vk))
+            {
+                Logger.Write("WARN cannot parse hotkey '" + spec + "'");
+                return;
+            }
+            if (Native.RegisterHotKey(Handle, id, mods | MOD_NOREPEAT, vk))
+            {
+                _registered.Add(id);
+                registeredSpecs.Add(spec);
+            }
+            else Logger.Write("WARN RegisterHotKey(" + spec + ") failed, error=" + Native.LastError());
         }
 
         public void UnregisterAll()

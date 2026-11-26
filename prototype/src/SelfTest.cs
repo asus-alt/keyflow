@@ -207,9 +207,9 @@ namespace KeyFlow
             Check(models.En.WordLog10.Count > 1000, "en dictionary loaded", "entries=" + models.En.WordLog10.Count);
             Check(models.Ru.WordLog10.Count > 1000, "ru dictionary loaded", "entries=" + models.Ru.WordLog10.Count);
 
-            // ---- [1/13] layout conversion fixtures ----
+            // ---- [1/16] layout conversion fixtures ----
             Console.WriteLine();
-            Console.WriteLine("[1/13] layout conversion (EN <-> RU <-> UK)");
+            Console.WriteLine("[1/16] layout conversion (EN <-> RU <-> UK)");
             Mark("layout conversion");
             string pairsPath = Path.Combine(testDataDir, "layout_pairs.tsv");
             int pairCount = 0;
@@ -247,9 +247,9 @@ namespace KeyFlow
             CheckEq(LayoutMap.Convert("\u041f\u0440\u0438\u0432\u0435\u0442", "ru", "en"), "Ghbdtn", "case preserved RU->EN");
             CheckEq(LayoutMap.Convert("ghbdtn? vbh", "en", "ru"), "\u043f\u0440\u0438\u0432\u0435\u0442, \u043c\u0438\u0440", "punctuation via shift+/");
 
-            // ---- [2/13] virtual-key translation ----
+            // ---- [2/16] virtual-key translation ----
             Console.WriteLine();
-            Console.WriteLine("[2/13] virtual-key -> character translation");
+            Console.WriteLine("[2/16] virtual-key -> character translation");
             Mark("VK to character");
             char ch;
             ch = LayoutMap.CharForVk(0x51, false, false, "en"); Check(ch == 'q', "Q key EN", "got " + Show(ch));
@@ -266,9 +266,9 @@ namespace KeyFlow
             ch = LayoutMap.CharForVk(0x4E, false, false, "ru"); Check(ch == '\u0442', "N key RU", "got " + Show(ch));
             ch = LayoutMap.CharForVk(0x70, false, false, "ru"); Check(ch == '\u0000', "F1 is not a character", "got " + (int)ch);
 
-            // ---- [3/13] detector on the labeled corpus ----
+            // ---- [3/16] detector on the labeled corpus ----
             Console.WriteLine();
-            Console.WriteLine("[3/13] detector on labeled corpus (held-out word forms)");
+            Console.WriteLine("[3/16] detector on labeled corpus (held-out word forms)");
             Mark("detector on corpus");
             AppConfig defaults = new AppConfig();
             DetectorOptions options = DetectorOptions.FromConfig(defaults);
@@ -301,9 +301,9 @@ namespace KeyFlow
                 else Console.WriteLine("  failures: none");
             }
 
-            // ---- [4/13] dev corpus sanity ----
+            // ---- [4/16] dev corpus sanity ----
             Console.WriteLine();
-            Console.WriteLine("[4/13] dev corpus (used for threshold tuning; informational)");
+            Console.WriteLine("[4/16] dev corpus (used for threshold tuning; informational)");
             Mark("dev corpus");
             string devCorpus = Path.Combine(testDataDir, "corpus_dev.tsv");
             if (File.Exists(devCorpus))
@@ -314,9 +314,9 @@ namespace KeyFlow
             }
             else Check(false, "testdata/corpus_dev.tsv exists", devCorpus);
 
-            // ---- [5/13] config save/load roundtrip ----
+            // ---- [5/16] config save/load roundtrip ----
             Console.WriteLine();
-            Console.WriteLine("[5/13] config save/load roundtrip");
+            Console.WriteLine("[5/16] config save/load roundtrip");
             Mark("config roundtrip");
             string tempDir = Path.Combine(Path.GetTempPath(), "keyflow-selftest-" + Guid.NewGuid().ToString("N"));
             try
@@ -331,6 +331,8 @@ namespace KeyFlow
                 c.HotkeysEnabled = false;
                 c.HotkeyLastWord = "Alt+Shift+K";
                 c.HotkeySelection = "Ctrl+Alt+F9";
+                c.HotkeyAddWord = "Alt+Shift+3";
+                c.FixStuckShift = false;
                 c.AllowHotkeysInMonitor = true;
                 c.ExcludedProcesses.Add("notepad.exe");
                 c.ExcludedProcesses.Add("cmd.exe");
@@ -398,6 +400,9 @@ namespace KeyFlow
                 Check(!l.UiaEnabled && l.UiaGating == AppConfig.UiaGatingFull && l.UiaTimeoutMs == 120,
                       "config UIA keys roundtrip (schema v7)",
                       "enabled=" + l.UiaEnabled + " gating=" + l.UiaGating + " timeout=" + l.UiaTimeoutMs);
+                Check(l.HotkeyAddWord == "Alt+Shift+3" && !l.FixStuckShift,
+                      "config v9 keys roundtrip (hotkeyAddWord, fixStuckShift)",
+                      "hotkey=" + l.HotkeyAddWord + " fix=" + l.FixStuckShift);
 
                 AppConfig badToggle = new AppConfig();
                 badToggle.DoubleShiftWindowMs = 1;
@@ -474,10 +479,42 @@ namespace KeyFlow
                 Check(v8b.AutoMinLetters == 3, "config v7->v8 migration keeps a custom autoMinLetters",
                       "min=" + v8b.AutoMinLetters);
 
+                // v8 -> v9: only the two new keys are added, every v8 setting is preserved
+                string v8ToV9Path = Path.Combine(tempDir, "config-v8-to-v9.json");
+                File.WriteAllText(v8ToV9Path,
+                    "{\"version\":8,\"enabled\":true,\"mode\":\"active\",\"autoMinLetters\":3,"
+                    + "\"userWords\":[\"kuen\"],\"uiaGating\":\"full\",\"learningEnabled\":false}",
+                    new UTF8Encoding(false));
+                AppConfig migratedV8 = AppConfig.Load(v8ToV9Path);
+                Check(migratedV8.Version == AppConfig.SchemaVersion && migratedV8.WasMigrated,
+                      "config v8 -> v9 migration bumps the schema and flags a re-save",
+                      "version=" + migratedV8.Version);
+                Check(migratedV8.FixStuckShift && migratedV8.HotkeyAddWord == "Ctrl+Shift+3",
+                      "config v8 -> v9 migration adds fixStuckShift=true and hotkeyAddWord=Ctrl+Shift+3",
+                      "fix=" + migratedV8.FixStuckShift + " hotkey=" + migratedV8.HotkeyAddWord);
+                Check(migratedV8.AutoMinLetters == 3 && migratedV8.UiaGating == AppConfig.UiaGatingFull
+                      && migratedV8.UserWords.Count == 1 && !migratedV8.LearningEnabled,
+                      "config v8 -> v9 migration preserves every v8 setting", "");
+                string v9Path = Path.Combine(tempDir, "config-v9.json");
+                migratedV8.Save(v9Path);
+                string v9Text = File.ReadAllText(v9Path, Encoding.UTF8);
+                Check(v9Text.Contains("\"version\": " + AppConfig.SchemaVersion)
+                      && v9Text.Contains("\"fixStuckShift\"") && v9Text.Contains("\"hotkeyAddWord\""),
+                      "config v9 writes version/fixStuckShift/hotkeyAddWord", "");
+                AppConfig reloadedV9 = AppConfig.Load(v9Path);
+                Check(!reloadedV9.WasMigrated && reloadedV9.HotkeyAddWord == "Ctrl+Shift+3"
+                      && reloadedV9.FixStuckShift,
+                      "config v9 reload keeps the keys and does not migrate again", "");
+
                 AppConfig defaultsCfg = new AppConfig();
                 uint defMods, defVk;
                 Check(defaultsCfg.HotkeyLastWord == "Ctrl+Shift+1" && defaultsCfg.HotkeySelection == "Ctrl+Shift+2",
                       "default hotkeys are Ctrl+Shift+1 / Ctrl+Shift+2", "");
+                Check(defaultsCfg.HotkeyAddWord == "Ctrl+Shift+3" && defaultsCfg.FixStuckShift,
+                      "defaults: hotkeyAddWord=Ctrl+Shift+3 and fixStuckShift=true (v0.11)",
+                      "hotkey=" + defaultsCfg.HotkeyAddWord + " fix=" + defaultsCfg.FixStuckShift);
+                Check(HotkeyWindow.ParseHotkey(defaultsCfg.HotkeyAddWord, out defMods, out defVk),
+                      "default add-word hotkey parses", defaultsCfg.HotkeyAddWord);
                 Check(defaultsCfg.UserWords.Count == 0 && defaultsCfg.LearnedWords.Count == 0
                       && defaultsCfg.LearningEnabled,
                       "defaults: empty dictionaries and learningEnabled=true", "");
@@ -530,10 +567,10 @@ namespace KeyFlow
                         for (int ci = 0; ci < form.Controls.Count; ci++)
                         {
                             Label lbl = form.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.10")) titleOk = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.11")) titleOk = true;
                         }
                         Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
-                              "settings dialog exposes userWords/learnedWords and the 0.10 title", form.Text);
+                              "settings dialog exposes userWords/learnedWords and the 0.11 title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -546,9 +583,9 @@ namespace KeyFlow
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
 
-            // ---- [6/13] user dictionary, learning and short words (v0.8) ----
+            // ---- [6/16] user dictionary, learning and short words (v0.8) ----
             Console.WriteLine();
-            Console.WriteLine("[6/13] user dictionary, learning and short words (v0.8, simulated events)");
+            Console.WriteLine("[6/16] user dictionary, learning and short words (v0.8, simulated events)");
             Mark("user dictionary + learning");
             IntPtr fakeHwnd = (IntPtr)0x00012345; // shared with the simulated-event sections below
             string dictTempDir = Path.Combine(Path.GetTempPath(), "keyflow-dict-" + Guid.NewGuid().ToString("N"));
@@ -859,9 +896,9 @@ namespace KeyFlow
                         for (int ci = 0; ci < form2.Controls.Count; ci++)
                         {
                             Label lbl = form2.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.10")) title2Ok = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.11")) title2Ok = true;
                         }
-                        Check(title2Ok, "settings dialog: version title is 0.10", form2.Text);
+                        Check(title2Ok, "settings dialog: version title is 0.11", form2.Text);
                         System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                         System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",
@@ -883,6 +920,15 @@ namespace KeyFlow
                         ((System.Windows.Forms.CheckBox)fiUia.GetValue(form2)).Checked = true;
                         ((System.Windows.Forms.ComboBox)fiGating.GetValue(form2)).SelectedIndex = 1;
                         ((System.Windows.Forms.NumericUpDown)fiUiaTimeout.GetValue(form2)).Value = 120;
+                        // v0.11: stuck-Shift checkbox and add-word hotkey
+                        System.Reflection.FieldInfo fiStuck = typeof(SettingsForm).GetField("_chkFixStuckShift",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiAddHotkey = typeof(SettingsForm).GetField("_txtHotkeyAddWord",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        Check(fiStuck != null && fiAddHotkey != null,
+                              "settings dialog: stuck-Shift checkbox and add-word hotkey exist", "");
+                        ((System.Windows.Forms.CheckBox)fiStuck.GetValue(form2)).Checked = false;
+                        ((System.Windows.Forms.TextBox)fiAddHotkey.GetValue(form2)).Text = "Alt+Shift+A";
                         Check(((System.Windows.Forms.Button)fiClear.GetValue(form2)).Text == "Clear learned words",
                               "settings dialog: 'Clear learned words' button exists", "");
                         System.Reflection.MethodInfo clear = typeof(SettingsForm).GetMethod("ClearLearnedWords",
@@ -904,6 +950,9 @@ namespace KeyFlow
                               "settings dialog: UIA gating/timeout saved from the controls",
                               "enabled=" + form2.Result.UiaEnabled + " gating=" + form2.Result.UiaGating
                               + " timeout=" + form2.Result.UiaTimeoutMs);
+                        Check(!form2.Result.FixStuckShift && form2.Result.HotkeyAddWord == "Alt+Shift+A",
+                              "settings dialog: fixStuckShift and hotkeyAddWord saved from the controls (v0.11)",
+                              "fix=" + form2.Result.FixStuckShift + " hotkey=" + form2.Result.HotkeyAddWord);
                     }
                 }
                 catch (Exception ex)
@@ -917,9 +966,170 @@ namespace KeyFlow
                 try { if (Directory.Exists(dictTempDir)) Directory.Delete(dictTempDir, true); } catch { }
             }
 
-            // ---- [7/13] word buffer behaviour ----
+            // ---- [7/16] word forms in the dictionary: Snowball/Porter stemmer (v0.11) ----
             Console.WriteLine();
-            Console.WriteLine("[7/13] word buffer (pipeline state machine, no hook installed)");
+            Console.WriteLine("[7/16] dictionary word forms: Snowball RU + Porter EN stems (v0.11, pure modules)");
+            Mark("word forms + stemmer");
+
+            // (a) the Russian Snowball stemmer against 120 OFFICIAL word/stem pairs
+            string stemFixture = Path.Combine(testDataDir, "stemmer_ru.tsv");
+            if (!File.Exists(stemFixture))
+            {
+                Check(false, "testdata/stemmer_ru.tsv exists", stemFixture);
+            }
+            else
+            {
+                string[] stemLines = File.ReadAllLines(stemFixture, Encoding.UTF8);
+                int stemPairs = 0;
+                int stemBad = 0;
+                string firstStemFailure = null;
+                for (int i = 0; i < stemLines.Length; i++)
+                {
+                    string line = stemLines[i];
+                    if (line == null) continue;
+                    line = line.Trim();
+                    if (line.Length == 0 || line[0] == '#') continue;
+                    string[] f = line.Split('\t');
+                    if (f.Length < 2) continue;
+                    stemPairs++;
+                    string got = Stemmer.Russian(f[0]);
+                    if (got != f[1])
+                    {
+                        stemBad++;
+                        if (firstStemFailure == null)
+                            firstStemFailure = f[0] + ": expected " + Show(f[1]) + " got " + Show(got);
+                    }
+                }
+                Check(stemPairs >= 100, "stemmer: >= 100 official Snowball sample pairs in testdata/stemmer_ru.tsv",
+                      "pairs=" + stemPairs);
+                Check(stemBad == 0, "stemmer: Russian Snowball matches every official sample pair",
+                      "mismatches=" + stemBad + (firstStemFailure == null ? "" : " first=" + firstStemFailure));
+            }
+
+            // (b) Snowball rule cases and the stemmer routing
+            CheckEq(Stemmer.Normalize("\u0401\u043B\u043A\u0430"), "\u0435\u043B\u043A\u0430", "stemmer: normalization is lowercase + yo -> ye");
+            CheckEq(Stemmer.Stem("\u0418\u0432\u0430\u043D"), "\u0438\u0432\u0430", "stemmer: Snowball drops the short-participle -n of \"\u0418\u0432\u0430\u043D\"");
+            CheckEq(Stemmer.Stem("\u0418\u0432\u0430\u043D\u0430"), "\u0438\u0432\u0430", "stemmer: \"\u0418\u0432\u0430\u043D\u0430\" has the same stem as \"\u0418\u0432\u0430\u043D\"");
+            CheckEq(Stemmer.Stem("\u0418\u0432\u0430\u043D\u0443"), "\u0438\u0432\u0430\u043D", "stemmer: \"\u0418\u0432\u0430\u043D\u0443\" stems to \"\u0438\u0432\u0430\u043D\" (one-letter prefix case)");
+            CheckEq(Stemmer.Stem("\u0418\u0432\u0430\u043D\u043E\u043C"), "\u0438\u0432\u0430\u043D", "stemmer: \"\u0418\u0432\u0430\u043D\u043E\u043C\" stems to \"\u0438\u0432\u0430\u043D\"");
+            CheckEq(Stemmer.Stem("\u0418\u0432\u0430\u043D\u0435"), "\u0438\u0432\u0430\u043D", "stemmer: \"\u0418\u0432\u0430\u043D\u0435\" stems to \"\u0438\u0432\u0430\u043D\"");
+            CheckEq(Stemmer.Stem("\u0438\u0432\u0430"), "\u0438\u0432", "stemmer: \"\u0438\u0432\u0430\" is NOT the stem of \"\u0438\u0432\u0430\u043D\"");
+            CheckEq(Stemmer.Stem("\u0451\u043B\u043A\u0430"), Stemmer.Stem("\u0435\u043B\u043A\u0430"), "stemmer: \"\u0451\" and \"\u0435\" spellings have the same stem");
+            CheckEq(Stemmer.Stem("Swift"), "swift", "stemmer: English lowercase routing");
+            CheckEq(Stemmer.Stem("swifts"), "swift", "stemmer: Porter strips the plural -s");
+            CheckEq(Stemmer.Stem("running"), "run", "stemmer: Porter step 1b (running -> run)");
+            CheckEq(Stemmer.Stem("runs"), "run", "stemmer: Porter step 1a (runs -> run)");
+            CheckEq(Stemmer.Stem("happiness"), "happi", "stemmer: Porter step 1c");
+            CheckEq(Stemmer.Stem("7"), "7", "stemmer: digits are returned unchanged");
+            CheckEq(Stemmer.Stem("\u044F"), "\u044F", "stemmer: a single Russian letter is returned unchanged");
+            CheckEq(Stemmer.Stem("\u0438\u0432\u0430\u043D2"), "\u0438\u0432\u0430\u043D2", "stemmer: mixed letter+digit text is not stemmed");
+            CheckEq(Stemmer.Stem("C++"), "c++", "stemmer: code-like tokens are only normalized");
+            Check(Stemmer.StemsMatch("\u0438\u0432\u0430", "\u0438\u0432\u0430\u043D"), "stemmer: the documented one-letter prefix tolerance (\u0438\u0432\u0430 ~ \u0438\u0432\u0430\u043D)", "");
+            Check(!Stemmer.StemsMatch("\u0438\u0432", "\u0438\u0432\u0430"), "stemmer: the prefix tolerance requires >= 3 letters in the shorter stem", "");
+
+            // (c) Porter classic cases (published Porter vocabulary examples)
+            string[,] porterCases = new string[,]
+            {
+                { "caresses", "caress" }, { "ponies", "poni" }, { "ties", "ti" },
+                { "agreed", "agre" }, { "plastered", "plaster" }, { "motoring", "motor" },
+                { "conflated", "conflat" }, { "troubled", "troubl" }, { "sized", "size" },
+                { "hopping", "hop" }, { "tanned", "tan" }, { "falling", "fall" },
+                { "filing", "file" }, { "happy", "happi" }, { "relational", "relat" },
+                { "conditional", "condit" }, { "vietnamization", "vietnam" },
+                { "decisiveness", "decis" }, { "hopefulness", "hope" },
+                { "formaliti", "formal" }, { "sensibiliti", "sensibl" },
+                { "triplicate", "triplic" }, { "formalize", "formal" },
+                { "electrical", "electr" }, { "adjustable", "adjust" },
+                { "replacement", "replac" }, { "dependent", "depend" },
+                { "adoption", "adopt" }, { "effective", "effect" },
+                { "bowdlerize", "bowdler" }, { "probate", "probat" },
+            };
+            int porterBad = 0;
+            string porterFirst = null;
+            for (int i = 0; i < porterCases.GetLength(0); i++)
+            {
+                string got = Stemmer.English(porterCases[i, 0]);
+                if (got != porterCases[i, 1])
+                {
+                    porterBad++;
+                    if (porterFirst == null)
+                        porterFirst = porterCases[i, 0] + ": expected " + Show(porterCases[i, 1]) + " got " + Show(got);
+                }
+            }
+            Check(porterBad == 0, "stemmer: Porter matches all published vocabulary cases",
+                  "cases=" + porterCases.GetLength(0) + " mismatches=" + porterBad
+                  + (porterFirst == null ? "" : " first=" + porterFirst));
+
+            // (d) WordDictionary stem matching: one added word protects all of its forms
+            List<string> ivanWords = new List<string>();
+            ivanWords.Add("\u0438\u0432\u0430\u043D");
+            Check(WordDictionary.ContainsStem(ivanWords, "\u0418\u0432\u0430\u043D\u0430"), "dictionary: \"\u0418\u0432\u0430\u043D\u0430\" matches the added \"\u0418\u0432\u0430\u043D\"", "");
+            Check(WordDictionary.ContainsStem(ivanWords, "\u0418\u0432\u0430\u043D\u0443"), "dictionary: \"\u0418\u0432\u0430\u043D\u0443\" matches the added \"\u0418\u0432\u0430\u043D\"", "");
+            Check(WordDictionary.ContainsStem(ivanWords, "\u0418\u0432\u0430\u043D\u043E\u043C"), "dictionary: \"\u0418\u0432\u0430\u043D\u043E\u043C\" matches the added \"\u0418\u0432\u0430\u043D\"", "");
+            Check(WordDictionary.ContainsStem(ivanWords, "\u0418\u0432\u0430\u043D\u0435"), "dictionary: \"\u0418\u0432\u0430\u043D\u0435\" matches the added \"\u0418\u0432\u0430\u043D\"", "");
+            Check(!WordDictionary.ContainsStem(ivanWords, "\u0438\u0432\u0430"), "dictionary: \"\u0438\u0432\u0430\" is NOT protected by \"\u0418\u0432\u0430\u043D\"", "");
+            Check(WordDictionary.ContainsStem(ivanWords, "\u0438\u0432\u0430\u043D!"), "dictionary: the word-key match still works with punctuation", "");
+            Check(!WordDictionary.ContainsStem(ivanWords, "\u0438\u0432\u0430\u043D\u0433\u0430\u0439"), "dictionary: an unrelated longer word is not protected", "");
+            Check(WordDictionary.StemMatches("\u0418\u0432\u0430\u043D", "\u0418\u0432\u0430\u043D\u0443"), "dictionary: StemMatches(\"\u0418\u0432\u0430\u043D\", \"\u0418\u0432\u0430\u043D\u0443\")", "");
+            Check(!WordDictionary.StemMatches("\u0438\u0432\u0430", "\u0438\u0432\u0430\u043D"), "dictionary: StemMatches(\"\u0438\u0432\u0430\", \"\u0438\u0432\u0430\u043D\") is false", "");
+
+            List<string> swiftWords = new List<string>();
+            swiftWords.Add("swift");
+            Check(WordDictionary.ContainsStem(swiftWords, "swifts"), "dictionary: English forms match too (swift -> swifts)", "");
+            Check(!WordDictionary.ContainsStem(swiftWords, "swiftly"), "dictionary: unrelated English words are not protected", "");
+
+            List<string> singleWords = new List<string>();
+            singleWords.Add("\u044F");
+            singleWords.Add("7");
+            Check(WordDictionary.ContainsStem(singleWords, "\u044F"), "dictionary: a single letter still matches exactly", "");
+            Check(WordDictionary.ContainsStem(singleWords, "7"), "dictionary: a digit still matches exactly", "");
+            Check(!WordDictionary.ContainsStem(singleWords, "77"), "dictionary: digits are never stemmed", "");
+
+            List<string> learnedForms = new List<string>();
+            learnedForms.Add("\u0438\u0432\u0430\u043D");
+            Check(WordDictionary.ContainsStem(learnedForms, "\u0438\u0432\u0430\u043D\u0430"), "dictionary: word forms work in learnedWords as well", "");
+
+            // (e) detector integration (userWords / learnedWords by stem)
+            AppConfig formsCfg = new AppConfig();
+            formsCfg.UserWords.Add("\u0418\u0432\u0430\u043D");
+            formsCfg.Normalize();
+            Detector formsDet = new Detector(models, DetectorOptions.FromConfig(formsCfg));
+            Decision dForm1 = formsDet.Decide("\u0438\u0432\u0430\u043D\u0430", "ru");
+            Check(!dForm1.Convert && dForm1.Reason == "user-word",
+                  "detector: a form of a user word is kept (reason user-word)",
+                  "convert=" + dForm1.Convert + " reason=" + dForm1.Reason);
+            Decision dForm2 = formsDet.Decide("\u0438\u0432\u0430\u043D\u0443", "ru");
+            Check(!dForm2.Convert && dForm2.Reason == "user-word",
+                  "detector: \"\u0418\u0432\u0430\u043D\u0443\" is kept by the stem match", "reason=" + dForm2.Reason);
+            Check(formsDet.Decide("\u0438\u0432\u0430", "ru").Reason != "user-word",
+                  "detector: \"\u0438\u0432\u0430\" is not caught by the \"\u0418\u0432\u0430\u043D\" entry", formsDet.Decide("\u0438\u0432\u0430", "ru").Reason);
+            AppConfig formsTargetCfg = new AppConfig();
+            formsTargetCfg.UserWords.Add("\u043F\u0440\u0438\u0432\u0435\u0442\u0430");
+            Detector formsTargetDet = new Detector(models, DetectorOptions.FromConfig(formsTargetCfg));
+            Decision dFormTarget = formsTargetDet.Decide("ghbdtn", "en");
+            Check(dFormTarget.Convert && dFormTarget.Reason == "user-word-target",
+                  "detector: a WORD FORM of a user word is a valid conversion target",
+                  "convert=" + dFormTarget.Convert + " reason=" + dFormTarget.Reason);
+            AppConfig formsLearnedCfg = new AppConfig();
+            Check(formsLearnedCfg.LearnWord("\u0418\u0432\u0430\u043D"), "learnedWords: the name is stored", "");
+            Check(!formsLearnedCfg.LearnWord("\u0418\u0432\u0430\u043D\u0430"),
+                  "learnedWords: a form of an already protected word is not stored twice (stem match)", "");
+            Detector formsLearnedDet = new Detector(models, DetectorOptions.FromConfig(formsLearnedCfg));
+            Check(!formsLearnedDet.Decide("\u0438\u0432\u0430\u043D\u0443", "ru").Convert,
+                  "learnedWords: a form of a learned word is kept", "");
+            AppConfig liveFormsCfg = new AppConfig();
+            Detector liveFormsDet = new Detector(models, DetectorOptions.FromConfig(liveFormsCfg));
+            Check(liveFormsDet.Decide("\u0438\u0432\u0430\u043D\u0443", "ru").Reason != "user-word",
+                  "live stems: nothing is protected before the word is added", "");
+            liveFormsCfg.UserWords.Add("\u0438\u0432\u0430\u043D");
+            Check(liveFormsDet.Decide("\u0438\u0432\u0430\u043D\u0443", "ru").Reason == "user-word",
+                  "live stems: the shared list is matched immediately (no SyncFromConfig needed)", "");
+            WordDictionary.SyncFromConfig(formsCfg);
+            CheckEq(WordDictionary.StemOf("\u0418\u0432\u0430\u043D\u0430"), "\u0438\u0432\u0430", "dictionary: SyncFromConfig warms the stem cache");
+
+            // ---- [8/16] word buffer behaviour ----
+            Console.WriteLine();
+            Console.WriteLine("[8/16] word buffer (pipeline state machine, no hook installed)");
             Mark("word buffer");
             WordBuffer wb = new WordBuffer();
             string word = "ghbdtn";
@@ -936,9 +1146,9 @@ namespace KeyFlow
             wb.Reset();
             Check(!wb.Dropped, "reset clears overflow flag", "");
 
-            // ---- [8/13] JSON + hotkey parsing ----
+            // ---- [9/16] JSON + hotkey parsing ----
             Console.WriteLine();
-            Console.WriteLine("[8/13] JSON reader/writer and hotkey parsing");
+            Console.WriteLine("[9/16] JSON reader/writer and hotkey parsing");
             Mark("JSON + hotkeys");
             string js = "{\"a\":[1,2.5,true,null,\"x\\n\\\"y\\\"\"],\"b\":{\"c\":-3e2},\"d\":\"\\u0439\"}";
             object parsed = Json.Parse(js);
@@ -962,9 +1172,9 @@ namespace KeyFlow
             Check(!HotkeyWindow.ParseHotkey("F25", out mods, out vk), "reject F25", "");
             Check(!HotkeyWindow.ParseHotkey("Ctrl+NoSuchKey", out mods, out vk), "reject unknown key name", "");
 
-            // ---- [9/13] pipeline integration (simulated key events) ----
+            // ---- [10/16] pipeline integration (simulated key events) ----
             Console.WriteLine();
-            Console.WriteLine("[9/13] pipeline integration (simulated key events; hook not installed, no input sent)");
+            Console.WriteLine("[10/16] pipeline integration (simulated key events; hook not installed, no input sent)");
             Mark("pipeline integration");
             AppConfig pipeCfg = new AppConfig();
             pipeCfg.Enabled = true;
@@ -1250,9 +1460,9 @@ namespace KeyFlow
             Check(hotOk, "hotkey toggle returns true", "");
             CheckPlan(recHot, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "hotkey toggle retypes the buffer");
 
-            // ---- [10/13] double Left Shift layout toggle ----
+            // ---- [11/16] double Left Shift layout toggle ----
             Console.WriteLine();
-            Console.WriteLine("[10/13] double Left Shift layout toggle (simulated key events, no hook, no input)");
+            Console.WriteLine("[11/16] double Left Shift layout toggle (simulated key events, no hook, no input)");
             Mark("double-shift toggle");
 
             // gesture recognition (same detector as v0.2)
@@ -1545,9 +1755,219 @@ namespace KeyFlow
             Check(longSeg != null && longSeg.Text == "ghbdtn",
                   "too-long auto-correction: segment is still recorded", longSeg == null ? "(null)" : longSeg.Text);
 
-            // ---- [11/13] game auto-detection ----
+            // (19) v0.11 pinned-by-user: a manual toggle is not undone by the next terminator
+            string pinTempDir = Path.Combine(Path.GetTempPath(), "keyflow-pin-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(pinTempDir);
+                string pinLog = Path.Combine(pinTempDir, "pin.log");
+                Logger.Init(pinLog, true);
+                long pinClock = 9900000;
+                AppConfig pinCfg = new AppConfig();
+                pinCfg.Enabled = true;
+                pinCfg.Mode = AppConfig.ModeActive;
+                pinCfg.LogDecisions = true;
+                pinCfg.LearningEnabled = false;
+                Detector pinDet = new Detector(models, DetectorOptions.FromConfig(pinCfg));
+                RecordingCorrector recPin = new RecordingCorrector();
+                KeyboardPipeline pipePin = new KeyboardPipeline(pinCfg, pinDet, recPin,
+                    delegate { return pinClock; }, new GameDetector(pinCfg, new FakeWindowProbe()));
+
+                // the reported bug: type "next" (EN keys, wrong layout), double Shift fixes it
+                // to the RU "\u0442\u0443\u0447\u0435", and Enter used to convert it back to "next"
+                FeedLetters(pipePin, "next", "en", fakeHwnd, null);
+                CheckEq(pipePin.CurrentBuffer, "next", "pinned: the buffer holds the EN-typed word");
+                DoubleShiftTap(pipePin, fakeHwnd, null, pinClock);
+                CheckPlan(recPin, 0, 4, "\u0442\u0443\u0447\u0435", "ru", "pinned: double Shift converts \"next\" to the RU \"\u0442\u0443\u0447\u0435\"");
+                Check(pipePin.PinActive && pipePin.PinnedText == "\u0442\u0443\u0447\u0435",
+                      "pinned: the toggled text is remembered (pinnedText)", pipePin.PinnedText);
+                PressVk(pipePin, Native.VK_RETURN, false, "ru", fakeHwnd, null);
+                Check(recPin.Retypes.Count == 1,
+                      "pinned: Enter does NOT convert the manually toggled word back", "retypes=" + recPin.Retypes.Count);
+                Check(pipePin.PinnedSkips == 1, "pinned: the skipped auto-conversion is counted", "skips=" + pipePin.PinnedSkips);
+                Check(pipePin.CurrentBuffer.Length == 0, "pinned: the terminator still resets the buffer", "");
+                Check(!pipePin.PinActive, "pinned: the protection is one-shot", "");
+
+                // the protection does not leak into the NEXT word
+                FeedLetters(pipePin, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipePin, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                CheckPlan(recPin, 1, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "pinned: a different word is still auto-converted normally");
+
+                // the pin expires after 10 s
+                long pinClock2 = 9910000;
+                AppConfig pinExpCfg = pinCfg.Clone();
+                pinExpCfg.UserWords.Clear();
+                RecordingCorrector recPinExp = new RecordingCorrector();
+                KeyboardPipeline pipePinExp = new KeyboardPipeline(pinExpCfg,
+                    new Detector(models, DetectorOptions.FromConfig(pinExpCfg)), recPinExp,
+                    delegate { return pinClock2; }, new GameDetector(pinExpCfg, new FakeWindowProbe()));
+                FeedLetters(pipePinExp, "next", "en", fakeHwnd, null);
+                DoubleShiftTap(pipePinExp, fakeHwnd, null, pinClock2);
+                CheckPlan(recPinExp, 0, 4, "\u0442\u0443\u0447\u0435", "ru", "pinned: the timeout test toggles first");
+                pinClock2 += KeyboardPipeline.PinLifetimeMs + 1;
+                PressVk(pipePinExp, Native.VK_RETURN, false, "ru", fakeHwnd, null);
+                CheckPlan(recPinExp, 1, 4, "next", "en",
+                          "pinned: after PinLifetimeMs the auto-conversion happens again (pin expired)");
+
+                // a focus change drops the pin
+                long pinClock3 = 9920000;
+                AppConfig pinFocusCfg = pinCfg.Clone();
+                RecordingCorrector recPinFocus = new RecordingCorrector();
+                KeyboardPipeline pipePinFocus = new KeyboardPipeline(pinFocusCfg,
+                    new Detector(models, DetectorOptions.FromConfig(pinFocusCfg)), recPinFocus,
+                    delegate { return pinClock3; }, new GameDetector(pinFocusCfg, new FakeWindowProbe()));
+                FeedLetters(pipePinFocus, "next", "en", fakeHwnd, null);
+                DoubleShiftTap(pipePinFocus, fakeHwnd, null, pinClock3);
+                CheckPlan(recPinFocus, 0, 4, "\u0442\u0443\u0447\u0435", "ru", "pinned: focus test toggles first");
+                Check(pipePinFocus.PinActive, "pinned: the pin is active before the focus change", "");
+                pipePinFocus.NotifyFocusChanged();
+                Check(!pipePinFocus.PinActive, "pinned: a focus change drops the pin", "");
+                FeedLetters(pipePinFocus, "next", "ru", fakeHwnd, null);
+                PressVk(pipePinFocus, Native.VK_RETURN, false, "ru", fakeHwnd, null);
+                CheckPlan(recPinFocus, 1, 4, "next", "en",
+                          "pinned: after the focus change the word is converted again (no pin)");
+
+                // segment path: auto-correction at the space, gesture back, Enter -> no re-conversion
+                long pinClock4 = 9930000;
+                AppConfig pinSegCfg = pinCfg.Clone();
+                RecordingCorrector recPinSeg = new RecordingCorrector();
+                KeyboardPipeline pipePinSeg = new KeyboardPipeline(pinSegCfg,
+                    new Detector(models, DetectorOptions.FromConfig(pinSegCfg)), recPinSeg,
+                    delegate { return pinClock4; }, new GameDetector(pinSegCfg, new FakeWindowProbe()));
+                FeedLetters(pipePinSeg, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipePinSeg, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                CheckPlan(recPinSeg, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "pinned segment: auto-correction happened");
+                DoubleShiftTap(pipePinSeg, fakeHwnd, null, pinClock4);
+                CheckPlan(recPinSeg, 1, 7, "ghbdtn ", "en", "pinned segment: the gesture restores the typed text");
+                Check(pipePinSeg.PinActive && pipePinSeg.PinnedText == "ghbdtn",
+                      "pinned segment: the converted word (without separator) is pinned", pipePinSeg.PinnedText);
+                PressVk(pipePinSeg, Native.VK_RETURN, false, "en", fakeHwnd, null);
+                Check(recPinSeg.Retypes.Count == 2,
+                      "pinned segment: Enter after the segment toggle re-converts nothing", "retypes=" + recPinSeg.Retypes.Count);
+                Check(!pipePinSeg.PinActive, "pinned segment: Enter consumes the pin", "");
+
+                string pinLogText = File.Exists(pinLog) ? File.ReadAllText(pinLog, Encoding.UTF8) : "";
+                Check(pinLogText.Contains("pinned-by-user"), "pinned: the log mentions pinned-by-user", "");
+                Check(pinLogText.Contains("auto-conversion skipped: the word was toggled manually"),
+                      "pinned: the documented log line is written", "");
+            }
+            finally
+            {
+                Logger.Init(null, true);
+                try { if (Directory.Exists(pinTempDir)) Directory.Delete(pinTempDir, true); } catch { }
+            }
+
+            // ---- [12/16] stuck Shift normalization (v0.11) ----
             Console.WriteLine();
-            Console.WriteLine("[11/13] game auto-detection (fake window probe, no real games)");
+            Console.WriteLine("[12/16] stuck Shift case fix (v0.11, pure module + simulated key events)");
+            Mark("stuck shift");
+            long stuckClock = 9100000;
+            AppConfig stuckCfg = new AppConfig();
+            stuckCfg.Enabled = true;
+            stuckCfg.Mode = AppConfig.ModeActive;
+            stuckCfg.LogDecisions = false;
+            stuckCfg.LearningEnabled = false;
+            Detector stuckDet = new Detector(models, DetectorOptions.FromConfig(stuckCfg));
+
+            // (a) the pure rule
+            CheckEq(StuckShift.Suggest("\u0421\u041b\u043e\u0432\u043e", "ru", stuckDet.IsKnownWord), "\u0421\u043b\u043e\u0432\u043e",
+                    "stuck shift: \"SLovo\" -> \"Slovo\" when \"slovo\" is a known RU word");
+            CheckEq(StuckShift.Suggest("\u0421\u041b\u0438\u0448\u043a\u043e\u043c", "ru", stuckDet.IsKnownWord), "\u0421\u043b\u0438\u0448\u043a\u043e\u043c",
+                    "stuck shift: a longer word is fixed too");
+            Check(StuckShift.Suggest("\u0421\u041b\u043e\u0432\u043e", "ru",
+                      delegate(string w, string l) { return false; }) == null,
+                  "stuck shift: not fixed when the lower-case form is not a known word", "");
+            Check(StuckShift.Suggest("\u0421\u0428\u0410", "ru", stuckDet.IsKnownWord) == null,
+                  "stuck shift: the all-caps abbreviation \"SShA\" is untouched", "");
+            Check(StuckShift.Suggest("\u041f\u0420\u0418\u0412\u0415\u0422", "ru", stuckDet.IsKnownWord) == null,
+                  "stuck shift: the all-caps \"PRIVET\" is untouched", "");
+            Check(StuckShift.Suggest("Hello", "en", stuckDet.IsKnownWord) == null,
+                  "stuck shift: \"Hello\" is untouched", "");
+            Check(StuckShift.Suggest("McDonald", "en", stuckDet.IsKnownWord) == null,
+                  "stuck shift: CamelCase \"McDonald\" is untouched", "");
+            Check(StuckShift.Suggest("\u0441\u041b\u043e\u0432\u043e", "ru", stuckDet.IsKnownWord) == null,
+                  "stuck shift: a lower-case first letter is not a candidate", "");
+            Check(StuckShift.Suggest("\u0421\u041b\u043e\u0432\u043e1", "ru", stuckDet.IsKnownWord) == null,
+                  "stuck shift: a digit in the word disables the fix", "");
+            CheckEq(StuckShift.Suggest("HEllo", "en", stuckDet.IsKnownWord), "Hello",
+                    "stuck shift: \"HEllo\" -> \"Hello\" in English");
+            Check(StuckShift.Suggest("HEllo", "ru", stuckDet.IsKnownWord) == null,
+                  "stuck shift: the candidate must be a word of the CURRENT layout", "");
+
+            // (b) pipeline: the retype plan on the terminator (active mode)
+            RecordingCorrector recStuck = new RecordingCorrector();
+            KeyboardPipeline pipeStuck = new KeyboardPipeline(stuckCfg, stuckDet, recStuck,
+                delegate { return stuckClock; }, new GameDetector(stuckCfg, new FakeWindowProbe()));
+            FeedChars(pipeStuck, "\u0421\u041b\u043e\u0432\u043e", "ru", fakeHwnd, null);
+            CheckEq(pipeStuck.CurrentBuffer, "\u0421\u041b\u043e\u0432\u043e", "stuck shift: the buffer holds the typo");
+            PressVk(pipeStuck, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            CheckPlan(recStuck, 0, 5, "\u0421\u043b\u043e\u0432\u043e", "ru",
+                      "stuck shift: the word is reprinted as \"Slovo\" (layout unchanged)");
+            Check(pipeStuck.CaseFixes == 1, "stuck shift: the CaseFixes counter", "got " + pipeStuck.CaseFixes);
+            LastSegmentRecord stuckSeg = pipeStuck.PeekSegment(fakeHwnd, stuckClock);
+            Check(stuckSeg != null && stuckSeg.Text == "\u0421\u043b\u043e\u0432\u043e" && stuckSeg.Layout == "ru",
+                  "stuck shift: the last segment remembers the fixed text",
+                  stuckSeg == null ? "(null)" : Show(stuckSeg.Text) + "/" + stuckSeg.Layout);
+            FeedLetters(pipeStuck, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeStuck, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            CheckPlan(recStuck, 1, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                      "stuck shift: an ordinary mistype in the same pipeline still converts");
+
+            // (c) no candidate -> no retype at all
+            RecordingCorrector recStuck2 = new RecordingCorrector();
+            KeyboardPipeline pipeStuck2 = new KeyboardPipeline(stuckCfg, stuckDet, recStuck2,
+                delegate { return stuckClock; }, new GameDetector(stuckCfg, new FakeWindowProbe()));
+            FeedChars(pipeStuck2, "\u0421\u0428\u0410", "ru", fakeHwnd, null);
+            PressVk(pipeStuck2, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            Check(recStuck2.Retypes.Count == 0, "stuck shift: the abbreviation is never retyped",
+                  "retypes=" + recStuck2.Retypes.Count);
+            FeedChars(pipeStuck2, "Hello", "en", fakeHwnd, null);
+            PressVk(pipeStuck2, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(recStuck2.Retypes.Count == 0, "stuck shift: a normal capitalized word is never retyped",
+                  "retypes=" + recStuck2.Retypes.Count);
+
+            // (d) fixStuckShift=false disables the feature
+            AppConfig noStuckCfg = stuckCfg.Clone();
+            noStuckCfg.FixStuckShift = false;
+            RecordingCorrector recNoStuck = new RecordingCorrector();
+            KeyboardPipeline pipeNoStuck = new KeyboardPipeline(noStuckCfg,
+                new Detector(models, DetectorOptions.FromConfig(noStuckCfg)), recNoStuck,
+                delegate { return stuckClock; }, new GameDetector(noStuckCfg, new FakeWindowProbe()));
+            FeedChars(pipeNoStuck, "\u0421\u041b\u043e\u0432\u043e", "ru", fakeHwnd, null);
+            PressVk(pipeNoStuck, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            Check(recNoStuck.Retypes.Count == 0, "stuck shift: fixStuckShift=false disables the retype",
+                  "retypes=" + recNoStuck.Retypes.Count);
+
+            // (e) monitor mode only logs
+            AppConfig monStuckCfg = stuckCfg.Clone();
+            monStuckCfg.Mode = AppConfig.ModeMonitor;
+            RecordingCorrector recMonStuck = new RecordingCorrector();
+            KeyboardPipeline pipeMonStuck = new KeyboardPipeline(monStuckCfg,
+                new Detector(models, DetectorOptions.FromConfig(monStuckCfg)), recMonStuck,
+                delegate { return stuckClock; }, new GameDetector(monStuckCfg, new FakeWindowProbe()));
+            FeedChars(pipeMonStuck, "\u0421\u041b\u043e\u0432\u043e", "ru", fakeHwnd, null);
+            PressVk(pipeMonStuck, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            Check(recMonStuck.Retypes.Count == 0 && pipeMonStuck.Decisions >= 1,
+                  "stuck shift: monitor mode only analyses, no input is synthesized",
+                  "retypes=" + recMonStuck.Retypes.Count);
+
+            // (f) order proof: case fix FIRST, then layout conversion in ONE retype
+            AppConfig bothStuckCfg = stuckCfg.Clone();
+            bothStuckCfg.UserWords.Add("ckjdj"); // RU "Slovo" converted to EN is "Ckjdj"
+            RecordingCorrector recBoth = new RecordingCorrector();
+            KeyboardPipeline pipeBoth = new KeyboardPipeline(bothStuckCfg,
+                new Detector(models, DetectorOptions.FromConfig(bothStuckCfg)), recBoth,
+                delegate { return stuckClock; }, new GameDetector(bothStuckCfg, new FakeWindowProbe()));
+            FeedChars(pipeBoth, "\u0421\u041b\u043e\u0432\u043e", "ru", fakeHwnd, null);
+            PressVk(pipeBoth, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            CheckPlan(recBoth, 0, 5, "Ckjdj", "en",
+                      "stuck shift + layout conversion: one retype carries the case fix, then the conversion");
+            Check(bothStuckCfg.UserWords.Contains("ckjdj"), "stuck shift: fixStuckShift works together with userWords", "");
+
+            // ---- [13/16] game auto-detection ----
+            Console.WriteLine();
+            Console.WriteLine("[13/16] game auto-detection (fake window probe, no real games)");
             Mark("game auto-detection");
             IntPtr gameHwnd = (IntPtr)0x00022222;
             AppConfig gameCfg = new AppConfig();
@@ -1603,9 +2023,9 @@ namespace KeyFlow
             PressVk(pipeGame, Native.VK_SPACE, false, "en", fakeHwnd, "chrome.exe");
             CheckPlan(recGame, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "non-game window in the same pipeline still converts");
 
-            // ---- [12/13] hook unload in games + manual pause (fake hook) ----
+            // ---- [14/16] hook unload in games + manual pause (fake hook) ----
             Console.WriteLine();
-            Console.WriteLine("[12/13] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
+            Console.WriteLine("[14/16] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
             Mark("hook suspend/pause");
 
             long hookClock = 9000000;
@@ -1719,9 +2139,9 @@ namespace KeyFlow
             Check(offHookPipe.Install() && fakeHook5.InstallCount == 0 && !fakeHook5.Installed,
                   "disabled: Install() does not install the hook", "");
 
-            // ---- [13/13] UI Automation context gating ----
+            // ---- [15/16] UI Automation context gating ----
             Console.WriteLine();
-            Console.WriteLine("[13/13] UI Automation context gating (v0.9, fake probe; the real UIA is never called)");
+            Console.WriteLine("[15/16] UI Automation context gating (v0.9, fake probe; the real UIA is never called)");
             Mark("UIA context gating");
             string uiaTempDir = Path.Combine(Path.GetTempPath(), "keyflow-uia-" + Guid.NewGuid().ToString("N"));
             try
@@ -1737,7 +2157,7 @@ namespace KeyFlow
                       "uia: default gating is password-only", uiaDefaults.UiaGating);
                 Check(uiaDefaults.UiaTimeoutMs == AppConfig.DefaultUiaTimeoutMs,
                       "uia: default timeout is 80 ms", "got " + uiaDefaults.UiaTimeoutMs);
-                Check(AppConfig.SchemaVersion == 8, "uia: config schema version is 8", "got " + AppConfig.SchemaVersion);
+                Check(AppConfig.SchemaVersion == 9, "uia: config schema version is 9 (v0.11)", "got " + AppConfig.SchemaVersion);
                 IContextProbe defaultProbe = UiaContext.CreateDefaultProbe(new AppConfig());
                 Check(defaultProbe is CachedContextProbe, "uia: the production probe is cached",
                       defaultProbe == null ? "(null)" : defaultProbe.GetType().Name);
@@ -1972,6 +2392,126 @@ namespace KeyFlow
                 try { if (Directory.Exists(uiaTempDir)) Directory.Delete(uiaTempDir, true); } catch { }
             }
 
+            // ---- [16/16] add word to dictionary (v0.11) ----
+            Console.WriteLine();
+            Console.WriteLine("[16/16] add word to dictionary: Ctrl+Shift+3 / tray (v0.11, injected selection source)");
+            Mark("add word to dictionary");
+            string addTempDir = Path.Combine(Path.GetTempPath(), "keyflow-addword-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(addTempDir);
+                string addLog = Path.Combine(addTempDir, "add.log");
+                Logger.Init(addLog, true);
+
+                // (a) the default hotkey spec
+                AppConfig addDefaults = new AppConfig();
+                uint addMods, addVk;
+                Check(addDefaults.HotkeyAddWord == "Ctrl+Shift+3",
+                      "add-word: the default hotkey is Ctrl+Shift+3", addDefaults.HotkeyAddWord);
+                Check(HotkeyWindow.ParseHotkey(addDefaults.HotkeyAddWord, out addMods, out addVk)
+                      && addMods == (Native.MOD_CONTROL | Native.MOD_SHIFT) && addVk == (uint)'3',
+                      "add-word: the hotkey spec parses to Ctrl+Shift+3", "");
+
+                // (b) a selection source is injected: normalize, store, persist, stop converting
+                long addClock = 25000000;
+                AppConfig addCfg = new AppConfig();
+                addCfg.Enabled = true;
+                addCfg.Mode = AppConfig.ModeActive;
+                addCfg.LogDecisions = false;
+                addCfg.LearningEnabled = false;
+                Detector addDet = new Detector(models, DetectorOptions.FromConfig(addCfg));
+                RecordingCorrector recAdd = new RecordingCorrector();
+                KeyboardPipeline pipeAdd = new KeyboardPipeline(addCfg, addDet, recAdd,
+                    delegate { return addClock; }, new GameDetector(addCfg, new FakeWindowProbe()));
+                List<string> addEvents = new List<string>();
+                pipeAdd.WordAddedToDictionary += delegate(string w) { addEvents.Add(w); };
+
+                string added = pipeAdd.AddWordToDictionary(delegate { return "  Kuen  "; }, fakeHwnd);
+                CheckEq(added, "kuen", "add-word: the selection is normalized (lower case, trimmed)");
+                Check(addCfg.UserWords.Count == 1 && addCfg.UserWords[0] == "kuen",
+                      "add-word: the word is stored in userWords", "count=" + addCfg.UserWords.Count);
+                Check(addEvents.Count == 1 && addEvents[0] == "kuen",
+                      "add-word: WordAddedToDictionary is raised so the tray app saves the config",
+                      "events=" + addEvents.Count);
+                Check(!addDet.Decide("kuen", "en").Convert,
+                      "add-word: the detector blocks the added word immediately", "");
+                string addConfigPath = Path.Combine(addTempDir, "config-add.json");
+                addCfg.Save(addConfigPath);
+                AppConfig addReloaded = AppConfig.Load(addConfigPath);
+                Check(addReloaded.UserWords.Count == 1 && addReloaded.UserWords[0] == "kuen",
+                      "add-word: userWords persists across save/load", "");
+                string addLogText = File.Exists(addLog) ? File.ReadAllText(addLog, Encoding.UTF8) : "";
+                Check(addLogText.Contains("added to dictionary: 'kuen'"),
+                      "add-word: the log line \"added to dictionary: '<word>'\" is written", "");
+
+                FeedLetters(pipeAdd, "kuen", "en", fakeHwnd, null);
+                PressVk(pipeAdd, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recAdd.Retypes.Count == 0,
+                      "add-word: the pipeline keeps the added word on the next terminator",
+                      "retypes=" + recAdd.Retypes.Count);
+
+                // (c) an empty selection and nothing remembered -> no-op with a log
+                string nothing = pipeAdd.AddWordToDictionary(delegate { return "   "; }, (IntPtr)0x00099999);
+                Check(nothing == null, "add-word: an empty selection (and no last word) is a no-op", "");
+                addLogText = File.Exists(addLog) ? File.ReadAllText(addLog, Encoding.UTF8) : "";
+                Check(addLogText.Contains("nothing to add"), "add-word: the no-op is logged", "");
+
+                // (d) duplicates are not stored twice
+                string duplicate = pipeAdd.AddWordToDictionary(delegate { return "KUEN"; }, fakeHwnd);
+                Check(duplicate == null && addCfg.UserWords.Count == 1,
+                      "add-word: an already protected word is not stored again",
+                      "count=" + addCfg.UserWords.Count);
+
+                // (e) fallback: the last completed word when nothing is selected
+                long fallbackClock = 26000000;
+                AppConfig addFbCfg = new AppConfig();
+                addFbCfg.Enabled = true;
+                addFbCfg.Mode = AppConfig.ModeActive;
+                addFbCfg.LogDecisions = false;
+                addFbCfg.LearningEnabled = false;
+                Detector addFbDet = new Detector(models, DetectorOptions.FromConfig(addFbCfg));
+                RecordingCorrector recFb = new RecordingCorrector();
+                KeyboardPipeline pipeFb = new KeyboardPipeline(addFbCfg, addFbDet, recFb,
+                    delegate { return fallbackClock; }, new GameDetector(addFbCfg, new FakeWindowProbe()));
+                FeedLetters(pipeFb, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeFb, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                CheckPlan(recFb, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "add-word fallback: the word is auto-converted first");
+                string fallbackWord = pipeFb.AddWordToDictionary(delegate { return null; }, fakeHwnd);
+                CheckEq(fallbackWord, "\u043f\u0440\u0438\u0432\u0435\u0442",
+                        "add-word: without a selection the last completed word is added");
+                Check(addFbCfg.UserWords.Count == 1 && addFbCfg.UserWords[0] == "\u043f\u0440\u0438\u0432\u0435\u0442",
+                      "add-word: the fallback word is stored in userWords", "");
+                Check(!addFbDet.Decide("\u043f\u0440\u0438\u0432\u0435\u0442", "ru").Convert,
+                      "add-word: the fallback word is protected from conversion", "");
+
+                // (f) monitor mode / disabled pipeline: no Ctrl+C is ever sent, nothing is added
+                AppConfig addMonCfg = addCfg.Clone();
+                addMonCfg.Mode = AppConfig.ModeMonitor;
+                addMonCfg.UserWords.Clear();
+                RecordingCorrector recAddMon = new RecordingCorrector();
+                KeyboardPipeline pipeAddMon = new KeyboardPipeline(addMonCfg,
+                    new Detector(models, DetectorOptions.FromConfig(addMonCfg)), recAddMon,
+                    delegate { return addClock; }, new GameDetector(addMonCfg, new FakeWindowProbe()));
+                string monWord = pipeAddMon.AddWordToDictionary(delegate { return "ghost"; }, fakeHwnd);
+                Check(monWord == null && addMonCfg.UserWords.Count == 0,
+                      "add-word: monitor mode refuses (it would have to synthesize Ctrl+C)", "");
+                AppConfig addOffCfg = addCfg.Clone();
+                addOffCfg.Enabled = false;
+                addOffCfg.UserWords.Clear();
+                KeyboardPipeline pipeAddOff = new KeyboardPipeline(addOffCfg,
+                    new Detector(models, DetectorOptions.FromConfig(addOffCfg)), new RecordingCorrector(),
+                    delegate { return addClock; }, new GameDetector(addOffCfg, new FakeWindowProbe()));
+                string offWord = pipeAddOff.AddWordToDictionary(delegate { return "ghost"; }, fakeHwnd);
+                Check(offWord == null && addOffCfg.UserWords.Count == 0,
+                      "add-word: a disabled pipeline adds nothing", "");
+            }
+            finally
+            {
+                Logger.Init(null, true);
+                try { if (Directory.Exists(addTempDir)) Directory.Delete(addTempDir, true); } catch { }
+            }
+
             // ---- summary ----
             Console.WriteLine();
             Console.WriteLine("---------------------------------------------------");
@@ -2095,6 +2635,39 @@ namespace KeyFlow
             {
                 int vk = (int)char.ToUpperInvariant(enLetters[i]);
                 pipeline.HandleKeyDown(vk, false, false, layout, hwnd, false, proc);
+            }
+        }
+
+        /// <summary>v0.11: feed arbitrary text (any case, any layout) as simulated key events:
+        /// finds the VK + Shift combination that produces each character in the given layout.</summary>
+        private static void FeedChars(KeyboardPipeline pipeline, string text, string layout, IntPtr hwnd, string proc)
+        {
+            int[] vks = new int[]
+            {
+                0x51, 0x57, 0x45, 0x52, 0x54, 0x59, 0x55, 0x49, 0x4F, 0x50,
+                0x41, 0x53, 0x44, 0x46, 0x47, 0x48, 0x4A, 0x4B, 0x4C,
+                0x5A, 0x58, 0x43, 0x56, 0x42, 0x4E, 0x4D,
+                0xC0, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF, 0xBD, 0xBB,
+                0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30
+            };
+            for (int i = 0; i < text.Length; i++)
+            {
+                char want = text[i];
+                bool sent = false;
+                for (int v = 0; v < vks.Length && !sent; v++)
+                {
+                    for (int s = 0; s < 2 && !sent; s++)
+                    {
+                        if (LayoutMap.CharForVk(vks[v], s == 1, false, layout) != want) continue;
+                        pipeline.HandleKeyDown(vks[v], s == 1, false, layout, hwnd, false, proc);
+                        sent = true;
+                    }
+                }
+                if (!sent)
+                {
+                    Check(false, "FeedChars: cannot synthesize " + Show(want) + " in layout " + layout, "");
+                    return;
+                }
             }
         }
 

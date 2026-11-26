@@ -1,10 +1,11 @@
 # build.ps1 -- compile KeyFlow with the .NET Framework 4.8 csc.exe and run the selftest.
 # No .NET SDK / MSBuild / NuGet is required.
 #
-# v0.10.1 produces TWO binaries from the same sources (0.9: UI Automation context gating,
-# config schema v7; 0.8: user word dictionary, learning from corrections, conservative
-# short words). The UIA assemblies are referenced directly from the GAC -- no NuGet,
-# no .NET SDK.
+# v0.11 produces TWO binaries from the same sources (0.11: dictionary word forms via
+# Snowball/Porter stems, stuck-Shift case fix, add-word hotkey Ctrl+Shift+3, manual-toggle
+# pin, config schema v9; 0.9: UI Automation context gating; 0.8: user word dictionary,
+# learning from corrections, conservative short words). The UIA assemblies are referenced
+# directly from the GAC -- no NuGet, no .NET SDK.
 #   bin\KeyFlow.exe      - /target:winexe : tray application, NO console window
 #   bin\KeyFlow-cli.exe  - /target:exe    : console binary for --selftest/--tune/--decide/--help
 #

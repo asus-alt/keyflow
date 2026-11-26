@@ -138,5 +138,39 @@ namespace KeyFlow
                          + " -> " + converted.Length);
             return converted;
         }
+
+        /// <summary>v0.11: copy the current selection (Ctrl+C) and return its text.  The
+        /// clipboard is restored to whatever it held before, so the "add word to dictionary"
+        /// hotkey does not destroy the user's clipboard.  Synthesizes input, therefore only
+        /// called from the tray/hotkey path in active mode (never from --selftest).</summary>
+        public static string CopySelectionText(out string error)
+        {
+            error = null;
+            string saved = ClipboardHelper.TryGetText();
+            uint seq = ClipboardHelper.Sequence();
+            SendCtrlKey(0x43); // Ctrl+C
+
+            uint changedSeq = seq;
+            string selection = null;
+            for (int i = 0; i < 35; i++)
+            {
+                Thread.Sleep(20);
+                changedSeq = ClipboardHelper.Sequence();
+                if (changedSeq != seq)
+                {
+                    selection = ClipboardHelper.TryGetText();
+                    if (!string.IsNullOrEmpty(selection)) break;
+                }
+            }
+            // put the user's previous clipboard text back (the selection was only read)
+            ClipboardHelper.TrySetText(saved);
+            if (changedSeq == seq || string.IsNullOrEmpty(selection))
+            {
+                error = "no text selection copied from the focused application";
+                return null;
+            }
+            Logger.Write("add-word: copied a selection (" + selection.Length + " chars)");
+            return selection;
+        }
     }
 }

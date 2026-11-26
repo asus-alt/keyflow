@@ -19,6 +19,19 @@
 // applications that expose no usable UIA tree, e.g. LibreOffice Writer -- means exactly
 // the pre-0.9 behavior.  See UiaContext.cs.
 //
+// v0.11: two text-quality features plus a dictionary hotkey.
+//   * Stuck Shift: on a terminator a word matching ^<Upper><Upper><lower>+$ ("SLovo") is
+//     reprinted as the normal capitalized form ("Slovo") when the lower-case form is a
+//     known word of the CURRENT layout.  The case fix always runs BEFORE the layout
+//     decision, so a single retype can carry both the fixed case and the converted text.
+//   * Pinned-by-user: after a manual double-Shift toggle the resulting text is "pinned"
+//     for 10 s; the very next terminator that sees exactly that text skips the automatic
+//     conversion ("pinned-by-user").  Without this the detector immediately re-applied its
+//     (wrong) verdict on Enter: toggling "next" -> "tuche" and pressing Enter converted it
+//     back to "next".
+//   * Add word to dictionary (Ctrl+Shift+3 / tray item): the selection source is injected
+//     as a delegate, so --selftest never touches the real clipboard.
+//
 // The key handling logic is isolated in HandleKeyDown()/HandleKeyUp() so --selftest can
 // drive it with synthetic key events: no hook is installed and no input is synthesized.
 using System;
@@ -68,6 +81,15 @@ namespace KeyFlow
         private IntPtr _pendingToggleHwnd;
         private string _pendingToggleProcess;
 
+        // ---- v0.11: pin the text produced by a manual toggle (skip the next auto-conversion) ----
+        /// <summary>How long the manual-toggle result is protected from auto-conversion.</summary>
+        public const long PinLifetimeMs = 10000;
+        private bool _pinnedValid;
+        private string _pinnedText;
+        private string _pinnedLayout;
+        private IntPtr _pinnedHwnd;
+        private long _pinnedMs;
+
         /// <summary>v0.8: window in which undoing an auto-correction teaches the word.</summary>
         public const long LearnWindowMs = 10000;
 
@@ -82,9 +104,16 @@ namespace KeyFlow
         public long Toggles;
         /// <summary>Number of words learned from corrections (v0.8).</summary>
         public long LearnedWords;
+        /// <summary>Number of stuck-Shift case fixes applied on a terminator (v0.11).</summary>
+        public long CaseFixes;
+        /// <summary>Number of auto-conversions skipped because the text was toggled manually (v0.11).</summary>
+        public long PinnedSkips;
 
         /// <summary>Raised with the learned word key; the tray app saves the config on it.</summary>
         public event Action<string> WordLearned;
+
+        /// <summary>v0.11: raised with the key added by the add-word hotkey/tray item.</summary>
+        public event Action<string> WordAddedToDictionary;
 
         public KeyboardPipeline(AppConfig config, Detector detector)
             : this(config, detector, new Win32Corrector(), null, null, null)
@@ -168,6 +197,41 @@ namespace KeyFlow
             }
         }
 
+        /// <summary>v0.11: true while the result of a manual toggle is still protected from
+        /// the next automatic conversion (one-shot, 10 s, same window).</summary>
+        internal bool PinActive { get { return _pinnedValid; } }
+        /// <summary>v0.11: text protected by the manual-toggle pin (tests/diagnostics).</summary>
+        internal string PinnedText { get { return _pinnedText; } }
+        /// <summary>v0.11: layout of the protected text (tests/diagnostics).</summary>
+        internal string PinnedLayout { get { return _pinnedLayout; } }
+
+        /// <summary>v0.11: remember the result of a successful manual toggle. The next
+        /// terminator that evaluates exactly this text in the same window within
+        /// <see cref="PinLifetimeMs"/> must not auto-convert it ("pinned-by-user").</summary>
+        private void PinToggledText(string text, string layout, IntPtr hwnd)
+        {
+            if (string.IsNullOrEmpty(text) || hwnd == IntPtr.Zero)
+            {
+                ClearPin();
+                return;
+            }
+            _pinnedText = text;
+            _pinnedLayout = layout;
+            _pinnedHwnd = hwnd;
+            _pinnedMs = Now();
+            _pinnedValid = true;
+        }
+
+        /// <summary>v0.11: forget the manual-toggle protection (focus/click/nav/other key).</summary>
+        private void ClearPin()
+        {
+            _pinnedValid = false;
+            _pinnedText = null;
+            _pinnedLayout = null;
+            _pinnedHwnd = IntPtr.Zero;
+            _pinnedMs = 0;
+        }
+
         public void ApplyRuntimeConfig()
         {
             _segment.Enabled = _config.DoubleShiftConvertEnabled;
@@ -209,6 +273,7 @@ namespace KeyFlow
                 _segment.Invalidate();
                 _doubleShift.Reset();
                 _pendingToggle = false;
+                ClearPin();
                 Logger.Write("hook suspended: game app=" + (proc == null ? "?" : proc) + " reason=" + reason
                              + " (no global hook is installed while a game is in focus)");
                 return true;
@@ -237,6 +302,7 @@ namespace KeyFlow
             _segment.Invalidate();
             _doubleShift.Reset();
             _pendingToggle = false;
+            ClearPin();
             if (wasInstalled) Logger.Write("hook uninstalled");
         }
 
@@ -249,6 +315,7 @@ namespace KeyFlow
             _segment.Invalidate();
             _doubleShift.Reset();
             _pendingToggle = false;
+            ClearPin();
             if (paused)
             {
                 bool was = _hookHost.Installed;
@@ -307,6 +374,7 @@ namespace KeyFlow
                 _segment.Invalidate();
                 _doubleShift.Reset();
                 _pendingToggle = false;
+                ClearPin();
                 Logger.Write("hook suspended: game app=" + (proc == null ? "?" : proc) + " reason=" + reason
                              + (wasInstalled ? "" : " [hook was already unloaded]"));
             }
@@ -391,6 +459,7 @@ namespace KeyFlow
                 _segment.Invalidate();
                 _doubleShift.Reset();
                 _pendingToggle = false;
+                ClearPin();
                 return false;
             }
 
@@ -409,39 +478,46 @@ namespace KeyFlow
             {
                 _buffer.Reset();
                 _segment.Invalidate();
+                ClearPin();
                 return false;
             }
             if (vk == Native.VK_ESCAPE || IsNavigationKey(vk))
             {
                 _buffer.Reset();
                 _segment.Invalidate();
+                ClearPin();
                 return false;
             }
             if (vk == Native.VK_BACK)
             {
                 _buffer.Backspace();
                 _segment.Invalidate();
+                ClearPin();
                 return false;
             }
 
             if (!_config.Enabled)
             {
                 _buffer.Reset();
+                ClearPin();
                 return false;
             }
             if (hwnd == IntPtr.Zero || layout == LayoutMap.Unknown)
             {
                 _buffer.Reset();
+                ClearPin();
                 return false;
             }
             if (IsGameForeground(hwnd, processOverride))
             {
                 _buffer.Reset();
+                ClearPin();
                 return false;
             }
             if (IsSelfOrExcluded(hwnd, processOverride))
             {
                 _buffer.Reset();
+                ClearPin();
                 return false;
             }
 
@@ -452,6 +528,7 @@ namespace KeyFlow
                     string separator = vk == Native.VK_SPACE ? " " : (vk == Native.VK_RETURN ? "\r" : "\t");
                     EvaluateAndMaybeCorrect(layout, '\0', false, hwnd, processOverride, separator);
                 }
+                else ClearPin(); // any other terminator also drops the manual-toggle pin
                 _buffer.Reset();
                 return false;
             }
@@ -460,11 +537,17 @@ namespace KeyFlow
             if (ch == '\0')
             {
                 _buffer.Reset(); // unmodelled key (F-key, numpad, IME, ...)
+                ClearPin();
                 return false;
             }
             if (char.IsLetter(ch) || char.IsDigit(ch))
             {
-                if (_buffer.IsEmpty) _buffer.StartedMs = nowMs;
+                if (_buffer.IsEmpty)
+                {
+                    // a brand-new word: the previous manual toggle is no longer "the word"
+                    ClearPin();
+                    _buffer.StartedMs = nowMs;
+                }
                 _buffer.Append(ch, layout);
                 return false;
             }
@@ -549,17 +632,56 @@ namespace KeyFlow
 
             string leadLayout;
             string lead = PunctuationLead(hwnd, Now(), out leadLayout);
-            string typed = hasPunctuation ? _buffer.Text + punctuation : _buffer.Text;
+
+            // ---- v0.11: stuck Shift ("SLovo" -> "Slovo"), ALWAYS before the layout decision.
+            // The case fix is decided against the CURRENT layout's 30k dictionary (the word is
+            // not reprinted blindly); the layout conversion below then converts the already
+            // case-fixed text, so one retype can carry both changes.  The other order would
+            // have to decide the case against the OTHER layout's dictionary and would retype
+            // twice.  Covered by --selftest ("case fix + layout conversion in one plan"). ----
+            string bufferText = _buffer.Text;
+            string caseFixed = null;
+            if (_config.FixStuckShift && bufferText.Length > 0)
+                caseFixed = StuckShift.Suggest(bufferText, layout, _detector.IsKnownWord);
+            string typedCore = caseFixed != null ? caseFixed : bufferText;
+            string typed = hasPunctuation ? typedCore + punctuation : typedCore;
+
+            // ---- v0.11: pinned-by-user. A manual double-Shift toggle pins its result for
+            // 10 s; the very next terminator that evaluates exactly the toggled text in the
+            // same window must NOT auto-convert it again (the detector would re-apply the same
+            // wrong verdict -- the reported bug: toggle "next" -> "tuche", press Enter, and the
+            // word was converted back to "next"). One-shot: any terminator consumes the pin. ----
+            if (_pinnedValid)
+            {
+                long pinAge = Now() - _pinnedMs;
+                bool pinned = hwnd == _pinnedHwnd && pinAge >= 0 && pinAge <= PinLifetimeMs
+                              && string.Equals(typed, _pinnedText, StringComparison.Ordinal);
+                ClearPin();
+                if (pinned)
+                {
+                    PinnedSkips++;
+                    if (_config.LogDecisions)
+                        Logger.Write("auto-conversion skipped: the word was toggled manually (pinned-by-user)"
+                                     + " typed=" + Quote(typed) + " layout=" + layout);
+                    // keep the segment so a further double-Shift still toggles the same text
+                    _segment.Record(hwnd, typed, layout, separator, Now(), lead, layout);
+                    return false;
+                }
+            }
+
             Decision d = _detector.Decide(typed, layout);
             Decisions++;
             string proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
+            string caseInfo = caseFixed == null ? ""
+                            : " case-fixed=" + Quote(bufferText) + "->" + Quote(caseFixed);
             string baseInfo = "app=" + (proc == null ? "?" : proc) + " layout=" + layout
                             + " typed=" + Quote(typed) + " diff=" + d.Diff.ToString("0.00")
-                            + " letters=" + d.Letters + " reason=" + d.Reason;
+                            + " letters=" + d.Letters + " reason=" + d.Reason + caseInfo;
 
             string finalText = typed;
             string finalLayout = layout;
-            bool retyped = false;
+            bool autoConverted = false;
+            bool suppressPunctuation = false;
             bool leadIncluded = false;
 
             bool active = _config.Mode == AppConfig.ModeActive;
@@ -570,7 +692,16 @@ namespace KeyFlow
             }
             else if (!d.Convert)
             {
-                if (_config.LogDecisions) Logger.Write("active " + baseInfo + " action=keep");
+                // v0.11: stuck Shift only -- the layout stays, only the case is reprinted.
+                if (caseFixed != null && bufferText.Length <= _config.MaxAutoRetypeLength)
+                {
+                    _corrector.Retype(bufferText.Length, caseFixed, layout);
+                    CaseFixes++;
+                    if (_config.LogDecisions)
+                        Logger.Write("active " + baseInfo + " action=case-fix -> " + Quote(caseFixed)
+                                     + " backspaces=" + bufferText.Length);
+                }
+                else if (_config.LogDecisions) Logger.Write("active " + baseInfo + " action=keep");
             }
             else if (lead.Length + typed.Length > _config.MaxAutoRetypeLength)
             {
@@ -588,7 +719,8 @@ namespace KeyFlow
                 int backspaces = lead.Length + _buffer.Length;
                 _corrector.Retype(backspaces, leadConverted + d.Converted, d.TargetLayout);
                 Corrections++;
-                retyped = true;
+                autoConverted = true;
+                suppressPunctuation = hasPunctuation;
                 leadIncluded = lead.Length > 0;
                 finalText = leadConverted + d.Converted;
                 finalLayout = d.TargetLayout;
@@ -603,11 +735,12 @@ namespace KeyFlow
             // had typed, so an immediate undo can teach the word (learnedWords).
             _segment.Record(hwnd, finalText, finalLayout, separator, Now(),
                             leadIncluded ? "" : lead, layout,
-                            retyped, typed, layout);
+                            autoConverted, typed, layout);
             // Suppress the original punctuation keystroke ONLY when we have already typed the
             // converted text ourselves (it includes the punctuation). Otherwise the keystroke
             // must reach the application, or the symbol would vanish (regression fixed in 0.7).
-            return retyped && hasPunctuation;
+            // A pure case fix never suppresses the punctuation key: it is typed by the app.
+            return suppressPunctuation;
         }
 
         // ------------------------------------------------------------------
@@ -668,6 +801,7 @@ namespace KeyFlow
             {
                 _buffer.Reset();
                 _segment.Invalidate();
+                ClearPin();
                 return false;
             }
             if (IsGameForeground(hwnd, processOverride))
@@ -722,10 +856,13 @@ namespace KeyFlow
                 _corrector.Retype(backspaces, converted, target);
                 _buffer.SetText(converted, target);
                 _segment.Invalidate();
+                // v0.11: the next terminator must not auto-convert this text back
+                PinToggledText(converted, target, hwnd);
                 Toggles++;
                 Logger.Write("double-shift toggle (buffer): layout=" + layout + " -> " + target
                              + " " + Quote(text) + " -> " + Quote(converted) + " backspaces=" + backspaces
-                             + (lead.Length > 0 ? " lead=" + Quote(lead) : ""));
+                             + (lead.Length > 0 ? " lead=" + Quote(lead) : "")
+                             + " (pinned-by-user for " + (PinLifetimeMs / 1000) + " s)");
                 return true;
             }
 
@@ -792,10 +929,14 @@ namespace KeyFlow
             _corrector.Retype(segBackspaces, after, segTarget);
             _segment.UpdateConverted(segConverted, segTarget, now);
             _buffer.Reset();
+            // v0.11: pin the text WITHOUT the separator -- if the user presses Enter/Tab
+            // instead of typing a new word, that terminator must not convert it back
+            PinToggledText(segConverted, segTarget, hwnd);
             Toggles++;
             Logger.Write("double-shift toggle (segment): layout=" + segLayout + " -> " + segTarget
                          + " " + Quote(before) + " -> " + Quote(after) + " backspaces=" + segBackspaces
-                         + (learn ? " learn=" + Quote(seg.SourceText) : ""));
+                         + (learn ? " learn=" + Quote(seg.SourceText) : "")
+                         + " (pinned-by-user for " + (PinLifetimeMs / 1000) + " s)");
             if (learn) LearnWord(seg.SourceText);
             return true;
         }
@@ -834,6 +975,86 @@ namespace KeyFlow
             }
             _buffer.Reset();
             return converted;
+        }
+
+        // ------------------------------------------------------------------
+        //  v0.11: add a word to the user dictionary (Ctrl+Shift+3 / tray item)
+        // ------------------------------------------------------------------
+        /// <summary>v0.11: add the selected text (or, when nothing is selected, the last
+        /// completed word) to userWords so it is never auto-converted again. The selection
+        /// source is injected: the tray app passes a Ctrl+C/clipboard reader, --selftest
+        /// passes a plain delegate, so the tests never touch the real clipboard. Returns the
+        /// normalized word that was added, or null when nothing was added (empty selection,
+        /// nothing remembered, duplicate, disabled, or hotkeys not allowed in this mode).</summary>
+        public string AddWordToDictionary(Func<string> selectionProvider)
+        {
+            return AddWordToDictionary(selectionProvider, Native.GetForegroundWindow());
+        }
+
+        /// <summary>Test/script friendly overload: the last-word fallback uses an explicit hwnd.</summary>
+        internal string AddWordToDictionary(Func<string> selectionProvider, IntPtr hwnd)
+        {
+            if (!_config.Enabled)
+            {
+                Logger.Write("add-word ignored: KeyFlow is disabled");
+                return null;
+            }
+            if (!HotkeysAllowed())
+            {
+                Logger.Write("add-word ignored: hotkeys are not allowed (mode=" + _config.Mode
+                             + ", allowHotkeysInMonitor=" + _config.AllowHotkeysInMonitor + ")");
+                return null;
+            }
+            string source = null;
+            if (selectionProvider != null)
+            {
+                try { source = selectionProvider(); }
+                catch (Exception ex) { Logger.Error("add-word-selection", ex); }
+            }
+            string word = WordDictionary.Key(source);
+            if (word.Length == 0)
+            {
+                long now = Now();
+                string why;
+                LastSegmentRecord seg = _segment.PeekEx(hwnd, now, out why);
+                if (seg != null)
+                {
+                    source = seg.Text;
+                    word = WordDictionary.Key(source);
+                    Logger.Write("add-word: nothing is selected, using the last completed word");
+                }
+                else
+                {
+                    Logger.Write("add-word: nothing is selected and there is no usable last word (" + why
+                                 + "), nothing to add");
+                }
+            }
+            if (word.Length == 0) return null;
+            if (word.Length > WordDictionary.MaxWordLength)
+            {
+                Logger.Write("add-word: '" + word + "' is longer than " + WordDictionary.MaxWordLength + " characters");
+                return null;
+            }
+            if (_config.IsUserListed(word))
+            {
+                Logger.Write("add-word: '" + word + "' is already protected (userWords/learnedWords)");
+                return null;
+            }
+            if (_config.UserWords.Count >= WordDictionary.MaxUserWords)
+            {
+                Logger.Write("add-word: userWords is full (" + WordDictionary.MaxUserWords + " entries)");
+                return null;
+            }
+            _config.UserWords.Add(word);
+            _config.Normalize();
+            _detector.SyncFromConfig(_config);
+            Logger.Write("added to dictionary: '" + word + "'");
+            if (WordAddedToDictionary != null)
+            {
+                try { WordAddedToDictionary(word); }
+                catch (Exception ex) { Logger.Error("word-added", ex); }
+            }
+            return word;
         }
 
         private bool HotkeysAllowed()
@@ -988,6 +1209,7 @@ namespace KeyFlow
             _buffer.Reset();
             _segment.Invalidate();
             _pendingToggle = false;
+            ClearPin();
             ResetContextSnapshot();
         }
 
@@ -997,6 +1219,7 @@ namespace KeyFlow
             _buffer.Reset();
             _segment.Invalidate();
             _pendingToggle = false;
+            ClearPin();
         }
 
         internal LastSegmentRecord PeekSegment(IntPtr hwnd, long nowMs)

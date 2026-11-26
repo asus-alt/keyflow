@@ -194,7 +194,7 @@ namespace KeyFlow
 
         private static void PrintHelp()
         {
-            Console.WriteLine(ProductName + " 0.9 -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
+            Console.WriteLine(ProductName + " 0.11 -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
             Console.WriteLine();
             Console.WriteLine("Two binaries are built from the same sources:");
             Console.WriteLine("  KeyFlow.exe       GUI/tray app (winexe): NO console window; config.json mode");
@@ -223,13 +223,14 @@ namespace KeyFlow
             Console.WriteLine("Hotkeys (defaults, editable in Settings):");
             Console.WriteLine("  Ctrl+Shift+1   convert last segment (same as double Left Shift)");
             Console.WriteLine("  Ctrl+Shift+2   convert selection (clipboard)");
+            Console.WriteLine("  Ctrl+Shift+3   add the selected word (or the last word) to the user dictionary");
             Console.WriteLine();
             Console.WriteLine("Elevated applications (Task Manager, admin consoles) need KeyFlow to run");
             Console.WriteLine("as administrator because of UIPI: use run-active-admin.cmd (UAC prompt once).");
             Console.WriteLine("Admin autostart without logon UAC: install-autostart-admin.cmd /");
             Console.WriteLine("uninstall-autostart-admin.cmd (Task Scheduler, /RL HIGHEST /SC ONLOGON).");
             Console.WriteLine();
-            Console.WriteLine("Feature summary (v0.9, GUI binary has no console output):");
+            Console.WriteLine("Feature summary (v0.11, GUI binary has no console output):");
             Console.WriteLine("  UI Automation context (v0.9): the polling timer publishes a cached snapshot of");
             Console.WriteLine("  the focused control; the keyboard hook NEVER calls UIA (a UIA call can block).");
             Console.WriteLine("  A password field is never buffered/converted (uiaGating=password, default);");
@@ -239,6 +240,21 @@ namespace KeyFlow
             Console.WriteLine("  a ~300 ms cache. If UIA cannot describe the focused control (many apps, e.g.");
             Console.WriteLine("  LibreOffice Writer), Available=false and KeyFlow behaves exactly as in 0.8.1.");
             Console.WriteLine("  Schema v7 adds uiaEnabled/uiaGating/uiaTimeoutMs with safe defaults.");
+            Console.WriteLine("  Word forms (v0.11): userWords/learnedWords are matched by STEM as well as");
+            Console.WriteLine("  exactly (Snowball Russian + Porter English, src/Stemmer.cs), so adding");
+            Console.WriteLine("  'Ivan' also protects 'Ivana/Ivanu/Ivanom' and 'swift' protects 'swifts'.");
+            Console.WriteLine("  Single letters and digit-only entries are still matched exactly. Stems are");
+            Console.WriteLine("  computed on the fly and warmed by Detector.SyncFromConfig().");
+            Console.WriteLine("  Stuck Shift (v0.11): a word like 'SLovo' (exactly two uppercase letters and");
+            Console.WriteLine("  a lower-case tail) is reprinted as 'Slovo' on a terminator when 'slovo' is");
+            Console.WriteLine("  a known word of the current layout (config: fixStuckShift, default true).");
+            Console.WriteLine("  All-caps abbreviations, 'Hello' and CamelCase are never touched.");
+            Console.WriteLine("  Manual toggle pin (v0.11): after double Left Shift the toggled text is");
+            Console.WriteLine("  protected for 10 s; the next terminator (e.g. Enter) skips the automatic");
+            Console.WriteLine("  conversion (log: pinned-by-user) instead of converting the word back.");
+            Console.WriteLine("  Add word (v0.11): Ctrl+Shift+3 takes the selected text (Ctrl+C with the");
+            Console.WriteLine("  clipboard restored) or the last completed word, stores it lower-case in");
+            Console.WriteLine("  userWords and saves the config. Schema v9 adds fixStuckShift/hotkeyAddWord.");
             Console.WriteLine("  User dictionary (v0.8): config userWords[] are never auto-converted (names,");
             Console.WriteLine("  brands, abbreviations; Settings -> User dictionary, one per line). If the CONVERTED");
             Console.WriteLine("  form is a user word and the typed one is not, the word IS converted.");

@@ -8,6 +8,14 @@
 // uiaGating ("password" | "full" | "off") and uiaTimeoutMs (80). The v6 -> v7
 // migration only adds defaults; uiaGating="password" with UIA unavailable keeps
 // the exact 0.8.1 behavior (see UiaContext.cs).
+//
+// Schema version 8 (v0.10): single letters became convertible when only the other layout
+// has a frequent single-letter word; the v7 -> v8 migration lowers only the old default
+// autoMinLetters (2) to 1.
+//
+// Schema version 9 (v0.11): fixStuckShift (normalize "SLovo" -> "Slovo" on a terminator)
+// and hotkeyAddWord ("Ctrl+Shift+3": add the selection / the last word to userWords).
+// The v8 -> v9 migration only adds defaults; all older settings are preserved.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -20,7 +28,7 @@ namespace KeyFlow
     {
         public const string ModeMonitor = "monitor";
         public const string ModeActive = "active";
-        public const int SchemaVersion = 8;
+        public const int SchemaVersion = 9;
 
         // ---- v0.9: UI Automation context gating (see UiaContext.cs) ----
         /// <summary>uiaGating=password: only password fields are protected.</summary>
@@ -44,6 +52,8 @@ namespace KeyFlow
         public bool HotkeysEnabled = true;
         public string HotkeyLastWord = "Ctrl+Shift+1";
         public string HotkeySelection = "Ctrl+Shift+2";
+        /// <summary>v0.11: add the selected text (or the last word) to userWords.</summary>
+        public string HotkeyAddWord = "Ctrl+Shift+3";
         public bool AllowHotkeysInMonitor = false;
         public List<string> ExcludedProcesses = new List<string>();
         public bool Autostart = false;
@@ -58,6 +68,8 @@ namespace KeyFlow
         /// <summary>Words learned automatically when the user undoes an auto-correction.</summary>
         public List<string> LearnedWords = new List<string>();
         public bool LearningEnabled = true;
+        /// <summary>v0.11: normalize a "SLovo" (stuck Shift) typo to "Slovo" on a terminator.</summary>
+        public bool FixStuckShift = true;
 
         // ---- v0.9: UI Automation context gating ----
         /// <summary>Master switch for the UI Automation context probe.</summary>
@@ -167,6 +179,7 @@ namespace KeyFlow
             HotkeysEnabled = other.HotkeysEnabled;
             HotkeyLastWord = other.HotkeyLastWord;
             HotkeySelection = other.HotkeySelection;
+            HotkeyAddWord = other.HotkeyAddWord;
             AllowHotkeysInMonitor = other.AllowHotkeysInMonitor;
             ExcludedProcesses = new List<string>(other.ExcludedProcesses);
             Autostart = other.Autostart;
@@ -187,6 +200,7 @@ namespace KeyFlow
             UserWords = new List<string>(other.UserWords);
             LearnedWords = new List<string>(other.LearnedWords);
             LearningEnabled = other.LearningEnabled;
+            FixStuckShift = other.FixStuckShift;
             UiaEnabled = other.UiaEnabled;
             UiaGating = other.UiaGating;
             UiaTimeoutMs = other.UiaTimeoutMs;
@@ -221,6 +235,8 @@ namespace KeyFlow
             ExcludedProcesses = CleanProcessList(ExcludedProcesses);
             if (HotkeyLastWord == null) HotkeyLastWord = "Ctrl+Shift+1";
             if (HotkeySelection == null) HotkeySelection = "Ctrl+Shift+2";
+            if (string.IsNullOrEmpty(HotkeyAddWord)) HotkeyAddWord = "Ctrl+Shift+3";
+            HotkeyAddWord = HotkeyAddWord.Trim();
 
             // v0.3 settings
             if (DoubleShiftWindowMs < 100) DoubleShiftWindowMs = 100;
@@ -352,10 +368,11 @@ namespace KeyFlow
         // ------------------------------------------------------------------
         //  v0.8: user word dictionary (userWords + learnedWords)
         // ------------------------------------------------------------------
-        /// <summary>True when the text (or its word key) is a user or learned word.</summary>
+        /// <summary>True when the text (or its word key) is a user or learned word; v0.11
+        /// also matches by stem, so a learned form of an already listed word is not stored twice.</summary>
         public bool IsUserListed(string text)
         {
-            return WordDictionary.Contains(UserWords, text) || WordDictionary.Contains(LearnedWords, text);
+            return WordDictionary.ContainsStem(UserWords, text) || WordDictionary.ContainsStem(LearnedWords, text);
         }
 
         /// <summary>Remember the word the user typed before an auto-correction (lowercase word
@@ -394,6 +411,7 @@ namespace KeyFlow
             d["hotkeysEnabled"] = HotkeysEnabled;
             d["hotkeyLastWord"] = HotkeyLastWord;
             d["hotkeySelection"] = HotkeySelection;
+            d["hotkeyAddWord"] = HotkeyAddWord;
             d["allowHotkeysInMonitor"] = AllowHotkeysInMonitor;
             List<object> ex = new List<object>();
             for (int i = 0; i < ExcludedProcesses.Count; i++) ex.Add(ExcludedProcesses[i]);
@@ -424,6 +442,7 @@ namespace KeyFlow
             for (int i = 0; i < LearnedWords.Count; i++) learnedWords.Add(LearnedWords[i]);
             d["learnedWords"] = learnedWords;
             d["learningEnabled"] = LearningEnabled;
+            d["fixStuckShift"] = FixStuckShift;
             d["uiaEnabled"] = UiaEnabled;
             d["uiaGating"] = UiaGating;
             d["uiaTimeoutMs"] = (long)UiaTimeoutMs;
@@ -460,6 +479,7 @@ namespace KeyFlow
             c.HotkeysEnabled = Json.GetBool(d, "hotkeysEnabled", c.HotkeysEnabled);
             c.HotkeyLastWord = Json.GetString(d, "hotkeyLastWord", c.HotkeyLastWord);
             c.HotkeySelection = Json.GetString(d, "hotkeySelection", c.HotkeySelection);
+            c.HotkeyAddWord = Json.GetString(d, "hotkeyAddWord", c.HotkeyAddWord);
             c.AllowHotkeysInMonitor = Json.GetBool(d, "allowHotkeysInMonitor", c.AllowHotkeysInMonitor);
             List<object> ex = Json.GetArray(d, "excludedProcesses");
             if (ex != null)
@@ -510,6 +530,10 @@ namespace KeyFlow
             }
             c.LearningEnabled = Json.GetBool(d, "learningEnabled", c.LearningEnabled);
 
+            // v9 keys (v0.11): stuck-Shift normalization and the add-word hotkey. Missing
+            // keys (v8 and older) keep the safe defaults.
+            c.FixStuckShift = Json.GetBool(d, "fixStuckShift", c.FixStuckShift);
+
             // v7 keys (v0.9): UI Automation context gating. Missing keys (v6 and older)
             // keep the defaults: probe enabled, password-only gating, 80 ms timeout.
             c.UiaEnabled = Json.GetBool(d, "uiaEnabled", c.UiaEnabled);
@@ -545,6 +569,10 @@ namespace KeyFlow
             // v7 -> v8 migration: single letters became convertible (dictionary-gated).
             // Only the old default (2) is raised to 1; an explicit user value is kept.
             if (loadedVersion < 8 && c.AutoMinLetters == 2) c.AutoMinLetters = 1;
+
+            // v8 -> v9 migration: only the two new keys are added with their defaults
+            // (fixStuckShift=true, hotkeyAddWord="Ctrl+Shift+3"); every v8 setting is kept.
+            // The defaults are already in place unless the JSON carried the keys.
 
             bool wasOld = loadedVersion < SchemaVersion;
             c.Version = SchemaVersion;

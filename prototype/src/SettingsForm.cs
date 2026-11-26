@@ -24,6 +24,7 @@ namespace KeyFlow
         private NumericUpDown[] _thresholds = new NumericUpDown[6];
         private TextBox _txtHotkeyLast;
         private TextBox _txtHotkeySel;
+        private TextBox _txtHotkeyAddWord;
         private TextBox _txtExcluded;
         private CheckBox _chkDoubleShift;
         private NumericUpDown _numDoubleShiftWindow;
@@ -38,6 +39,7 @@ namespace KeyFlow
         private ComboBox _cmbUiaGating;
         private NumericUpDown _numUiaTimeout;
         private CheckBox _chkLearning;
+        private CheckBox _chkFixStuckShift;
         private Label _lblLearned;
         private Button _btnClearLearned;
         private Label _lblInfo;
@@ -54,12 +56,12 @@ namespace KeyFlow
             MinimizeBox = false;
             ClientSize = new Size(572, 900);
             AutoScroll = true;
-            AutoScrollMinSize = new Size(566, 1150);
+            AutoScrollMinSize = new Size(566, 1210);
             Font = new Font("Segoe UI", 9f);
 
             int y = 8;
             Label title = new Label();
-            title.Text = "KeyFlow 0.10.1 - keyboard layout auto-switcher (prototype)";
+            title.Text = "KeyFlow 0.11 - keyboard layout auto-switcher (prototype)";
             title.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             title.SetBounds(12, y, 520, 22);
             Controls.Add(title);
@@ -105,7 +107,7 @@ namespace KeyFlow
             y += 168;
 
             // ---- Hotkeys ----
-            GroupBox g3 = NewGroup("Hotkeys (only work in active mode unless allowed below)", 12, y, 536, 100);
+            GroupBox g3 = NewGroup("Hotkeys (only work in active mode unless allowed below)", 12, y, 536, 130);
             Controls.Add(g3);
             _chkHotkeys = NewCheck(g3, "Register global hotkeys", 12, 22, _cfg.HotkeysEnabled, 300);
             _chkHotkeysMonitor = NewCheck(g3, "Allow hotkeys in monitor mode", 12, 44, _cfg.AllowHotkeysInMonitor, 300);
@@ -113,7 +115,9 @@ namespace KeyFlow
             _txtHotkeyLast = NewText(g3, 140, 67, 160, _cfg.HotkeyLastWord);
             NewLabel(g3, "Convert selection:", 320, 70, 120);
             _txtHotkeySel = NewText(g3, 445, 67, 80, _cfg.HotkeySelection);
-            y += 108;
+            NewLabel(g3, "Add word to dictionary:", 12, 96, 160);
+            _txtHotkeyAddWord = NewText(g3, 180, 93, 120, _cfg.HotkeyAddWord);
+            y += 138;
 
             // ---- Exceptions ----
             GroupBox g4 = NewGroup("Exceptions: excluded process names, one per line (e.g. notepad.exe)", 12, y, 536, 94);
@@ -127,7 +131,7 @@ namespace KeyFlow
             y += 102;
 
             // ---- User dictionary + learning (v0.8) ----
-            GroupBox g6 = NewGroup("User dictionary and learning (v0.8)", 12, y, 536, 178);
+            GroupBox g6 = NewGroup("User dictionary, learning and text fixes (v0.8/v0.11)", 12, y, 536, 206);
             Controls.Add(g6);
             NewLabel(g6, "User words: never auto-converted (one per line; names, brands, abbreviations):", 12, 20, 510);
             _txtUserWords = new TextBox();
@@ -143,8 +147,11 @@ namespace KeyFlow
             _btnClearLearned.SetBounds(330, 148, 194, 24);
             _btnClearLearned.Click += delegate { ClearLearnedWords(); };
             g6.Controls.Add(_btnClearLearned);
+            _chkFixStuckShift = NewCheck(g6,
+                "Fix stuck Shift: 'SLovo' -> 'Slovo' when 'slovo' is a known word (v0.11)",
+                12, 176, _cfg.FixStuckShift, 510);
             UpdateLearnedLabel();
-            y += 186;
+            y += 214;
 
             // ---- Double Left Shift toggle + games (v0.3 / v0.2) ----
             GroupBox g5 = NewGroup("Double Left Shift layout toggle + games (anticheat-aware)", 12, y, 536, 168);
@@ -297,7 +304,13 @@ namespace KeyFlow
             }
             if (!HotkeyWindow.ParseHotkey(_txtHotkeySel.Text, out mods, out vk))
             {
-                MessageBox.Show(this, "Cannot parse the 'convert selection' hotkey. Example: Ctrl+Shift+F12",
+                MessageBox.Show(this, "Cannot parse the 'convert selection' hotkey. Example: Ctrl+Shift+2",
+                    "KeyFlow", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!HotkeyWindow.ParseHotkey(_txtHotkeyAddWord.Text, out mods, out vk))
+            {
+                MessageBox.Show(this, "Cannot parse the 'add word to dictionary' hotkey. Example: Ctrl+Shift+3",
                     "KeyFlow", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -316,6 +329,7 @@ namespace KeyFlow
             _cfg.AllowHotkeysInMonitor = _chkHotkeysMonitor.Checked;
             _cfg.HotkeyLastWord = _txtHotkeyLast.Text.Trim();
             _cfg.HotkeySelection = _txtHotkeySel.Text.Trim();
+            _cfg.HotkeyAddWord = _txtHotkeyAddWord.Text.Trim();
             _cfg.ExcludedProcesses.Clear();
             string[] lines = _txtExcluded.Text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < lines.Length; i++)
@@ -345,6 +359,7 @@ namespace KeyFlow
                 if (w.Length > 0) _cfg.UserWords.Add(w);
             }
             _cfg.LearningEnabled = _chkLearning.Checked;
+            _cfg.FixStuckShift = _chkFixStuckShift.Checked;
             _cfg.UiaEnabled = _chkUia.Checked;
             _cfg.UiaGating = _cmbUiaGating.SelectedIndex == 1 ? AppConfig.UiaGatingFull
                 : (_cmbUiaGating.SelectedIndex == 2 ? AppConfig.UiaGatingOff : AppConfig.UiaGatingPassword);
