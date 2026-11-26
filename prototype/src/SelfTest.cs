@@ -44,12 +44,22 @@ namespace KeyFlow
         public readonly List<string> Retypes = new List<string>();
         public readonly List<string> Plans = new List<string>();
         public readonly List<string> LayoutSwitches = new List<string>();
+        /// <summary>v0.12: substitution plans ("backspaces|text|cursorBack").</summary>
+        public readonly List<string> Substitutes = new List<string>();
+        /// <summary>v0.12: readable substitution plan order for assertions.</summary>
+        public readonly List<string> SubstitutePlans = new List<string>();
         public string LastSelectionError;
 
         public void Retype(int backspaces, string text, string targetLayout)
         {
             Retypes.Add(backspaces + "|" + text + "|" + targetLayout);
             Plans.Add("backspace(" + backspaces + ") -> layout(" + targetLayout + ") -> unicode(\"" + text + "\")");
+        }
+
+        public void Substitute(int backspaces, string text, int cursorBack)
+        {
+            Substitutes.Add(backspaces + "|" + text + "|" + cursorBack);
+            SubstitutePlans.Add("backspace(" + backspaces + ") -> unicode(\"" + text + "\") -> left(" + cursorBack + ")");
         }
 
         public string ConvertSelection(string sourceLayout, out string error)
@@ -154,6 +164,39 @@ namespace KeyFlow
         }
     }
 
+    /// <summary>Test double for ISelectionAccessor (v0.12): no clipboard, no input; records
+    /// what the pipeline read and wrote so the case-cycle action can be asserted.</summary>
+    internal sealed class FakeSelectionAccessor : ISelectionAccessor
+    {
+        public string Selection;
+        public string Written;
+        public string ReadError = null;
+        public bool WriteResult = true;
+        public int Reads;
+        public int Writes;
+
+        public FakeSelectionAccessor(string selection)
+        {
+            Selection = selection;
+        }
+
+        public string Read(out string error)
+        {
+            Reads++;
+            error = ReadError;
+            return Selection;
+        }
+
+        public bool Write(string text, out string error)
+        {
+            Writes++;
+            Written = text;
+            Selection = text;
+            error = null;
+            return WriteResult;
+        }
+    }
+
     internal static class SelfTest
     {
         private static int _checks;
@@ -207,9 +250,9 @@ namespace KeyFlow
             Check(models.En.WordLog10.Count > 1000, "en dictionary loaded", "entries=" + models.En.WordLog10.Count);
             Check(models.Ru.WordLog10.Count > 1000, "ru dictionary loaded", "entries=" + models.Ru.WordLog10.Count);
 
-            // ---- [1/16] layout conversion fixtures ----
+            // ---- [1/18] layout conversion fixtures ----
             Console.WriteLine();
-            Console.WriteLine("[1/16] layout conversion (EN <-> RU <-> UK)");
+            Console.WriteLine("[1/18] layout conversion (EN <-> RU <-> UK)");
             Mark("layout conversion");
             string pairsPath = Path.Combine(testDataDir, "layout_pairs.tsv");
             int pairCount = 0;
@@ -247,9 +290,9 @@ namespace KeyFlow
             CheckEq(LayoutMap.Convert("\u041f\u0440\u0438\u0432\u0435\u0442", "ru", "en"), "Ghbdtn", "case preserved RU->EN");
             CheckEq(LayoutMap.Convert("ghbdtn? vbh", "en", "ru"), "\u043f\u0440\u0438\u0432\u0435\u0442, \u043c\u0438\u0440", "punctuation via shift+/");
 
-            // ---- [2/16] virtual-key translation ----
+            // ---- [2/18] virtual-key translation ----
             Console.WriteLine();
-            Console.WriteLine("[2/16] virtual-key -> character translation");
+            Console.WriteLine("[2/18] virtual-key -> character translation");
             Mark("VK to character");
             char ch;
             ch = LayoutMap.CharForVk(0x51, false, false, "en"); Check(ch == 'q', "Q key EN", "got " + Show(ch));
@@ -266,9 +309,9 @@ namespace KeyFlow
             ch = LayoutMap.CharForVk(0x4E, false, false, "ru"); Check(ch == '\u0442', "N key RU", "got " + Show(ch));
             ch = LayoutMap.CharForVk(0x70, false, false, "ru"); Check(ch == '\u0000', "F1 is not a character", "got " + (int)ch);
 
-            // ---- [3/16] detector on the labeled corpus ----
+            // ---- [3/18] detector on the labeled corpus ----
             Console.WriteLine();
-            Console.WriteLine("[3/16] detector on labeled corpus (held-out word forms)");
+            Console.WriteLine("[3/18] detector on labeled corpus (held-out word forms)");
             Mark("detector on corpus");
             AppConfig defaults = new AppConfig();
             DetectorOptions options = DetectorOptions.FromConfig(defaults);
@@ -301,9 +344,9 @@ namespace KeyFlow
                 else Console.WriteLine("  failures: none");
             }
 
-            // ---- [4/16] dev corpus sanity ----
+            // ---- [4/18] dev corpus sanity ----
             Console.WriteLine();
-            Console.WriteLine("[4/16] dev corpus (used for threshold tuning; informational)");
+            Console.WriteLine("[4/18] dev corpus (used for threshold tuning; informational)");
             Mark("dev corpus");
             string devCorpus = Path.Combine(testDataDir, "corpus_dev.tsv");
             if (File.Exists(devCorpus))
@@ -314,9 +357,9 @@ namespace KeyFlow
             }
             else Check(false, "testdata/corpus_dev.tsv exists", devCorpus);
 
-            // ---- [5/16] config save/load roundtrip ----
+            // ---- [5/18] config save/load roundtrip ----
             Console.WriteLine();
-            Console.WriteLine("[5/16] config save/load roundtrip");
+            Console.WriteLine("[5/18] config save/load roundtrip");
             Mark("config roundtrip");
             string tempDir = Path.Combine(Path.GetTempPath(), "keyflow-selftest-" + Guid.NewGuid().ToString("N"));
             try
@@ -358,6 +401,12 @@ namespace KeyFlow
                 c.UiaEnabled = false;
                 c.UiaGating = AppConfig.UiaGatingFull;
                 c.UiaTimeoutMs = 120;
+                c.HotkeyCycleCase = "Alt+Shift+4";
+                c.SubstitutionsEnabled = false;
+                c.SubstitutionMarker = "^";
+                c.SubstitutionRules.Add(new SubstitutionRule("\u0430\u0434\u0440\u0435\u0441",
+                    "\u041c\u043e\u0441\u043a\u0432\u0430|, \u0443\u043b. \u041b\u0435\u043d\u0438\u043d\u0430", true));
+                c.SubstitutionRules.Add(new SubstitutionRule("sig", "line1\nline2", false));
                 string cfgPath = Path.Combine(tempDir, "config.json");
                 c.Save(cfgPath);
                 AppConfig l = AppConfig.Load(cfgPath);
@@ -403,6 +452,17 @@ namespace KeyFlow
                 Check(l.HotkeyAddWord == "Alt+Shift+3" && !l.FixStuckShift,
                       "config v9 keys roundtrip (hotkeyAddWord, fixStuckShift)",
                       "hotkey=" + l.HotkeyAddWord + " fix=" + l.FixStuckShift);
+                Check(l.HotkeyCycleCase == "Alt+Shift+4" && !l.SubstitutionsEnabled
+                      && l.SubstitutionMarker == "^" && l.SubstitutionRules.Count == 2
+                      && l.SubstitutionRules[0].Trigger == "\u0430\u0434\u0440\u0435\u0441"
+                      && l.SubstitutionRules[0].Replacement == "\u041c\u043e\u0441\u043a\u0432\u0430|, \u0443\u043b. \u041b\u0435\u043d\u0438\u043d\u0430"
+                      && l.SubstitutionRules[0].Enabled
+                      && l.SubstitutionRules[1].Trigger == "sig"
+                      && l.SubstitutionRules[1].Replacement == "line1\nline2"
+                      && !l.SubstitutionRules[1].Enabled,
+                      "config v10 keys roundtrip (hotkeyCycleCase, substitutions, marker)",
+                      "hotkey=" + l.HotkeyCycleCase + " rules=" + l.SubstitutionRules.Count
+                      + " marker=" + l.SubstitutionMarker);
 
                 AppConfig badToggle = new AppConfig();
                 badToggle.DoubleShiftWindowMs = 1;
@@ -506,6 +566,40 @@ namespace KeyFlow
                       && reloadedV9.FixStuckShift,
                       "config v9 reload keeps the keys and does not migrate again", "");
 
+                // v9 -> v10: only the v0.12 keys are added, every v9 setting is preserved
+                string v9ToV10Path = Path.Combine(tempDir, "config-v9-to-v10.json");
+                File.WriteAllText(v9ToV10Path,
+                    "{\"version\":9,\"enabled\":true,\"mode\":\"active\",\"autoMinLetters\":3,"
+                    + "\"userWords\":[\"kuen\"],\"uiaGating\":\"full\",\"learningEnabled\":false,"
+                    + "\"hotkeyAddWord\":\"Alt+Shift+3\",\"fixStuckShift\":false}",
+                    new UTF8Encoding(false));
+                AppConfig migratedV9 = AppConfig.Load(v9ToV10Path);
+                Check(migratedV9.Version == AppConfig.SchemaVersion && migratedV9.WasMigrated,
+                      "config v9 -> v10 migration bumps the schema and flags a re-save",
+                      "version=" + migratedV9.Version);
+                Check(migratedV9.HotkeyCycleCase == "Ctrl+Shift+4" && migratedV9.SubstitutionsEnabled
+                      && migratedV9.SubstitutionMarker == "|" && migratedV9.SubstitutionRules.Count == 0,
+                      "config v9 -> v10 migration adds the v0.12 defaults (hotkey/marker/rules)",
+                      "hotkey=" + migratedV9.HotkeyCycleCase + " marker=" + migratedV9.SubstitutionMarker);
+                Check(migratedV9.AutoMinLetters == 3 && migratedV9.UiaGating == AppConfig.UiaGatingFull
+                      && migratedV9.UserWords.Count == 1 && !migratedV9.LearningEnabled
+                      && migratedV9.HotkeyAddWord == "Alt+Shift+3" && !migratedV9.FixStuckShift,
+                      "config v9 -> v10 migration preserves every v9 setting", "");
+                string v10Path = Path.Combine(tempDir, "config-v10.json");
+                migratedV9.SubstitutionRules.Add(new SubstitutionRule("addr", "Moscow", true));
+                migratedV9.SubstitutionMarker = "~";
+                migratedV9.Save(v10Path);
+                string v10Text = File.ReadAllText(v10Path, Encoding.UTF8);
+                Check(v10Text.Contains("\"version\": " + AppConfig.SchemaVersion)
+                      && v10Text.Contains("\"hotkeyCycleCase\"") && v10Text.Contains("\"substitutionsEnabled\"")
+                      && v10Text.Contains("\"substitutions\"") && v10Text.Contains("\"substitutionMarker\""),
+                      "config v10 writes version/hotkeyCycleCase/substitutions/marker", "");
+                AppConfig reloadedV10 = AppConfig.Load(v10Path);
+                Check(!reloadedV10.WasMigrated && reloadedV10.HotkeyCycleCase == "Ctrl+Shift+4"
+                      && reloadedV10.SubstitutionMarker == "~" && reloadedV10.SubstitutionRules.Count == 1
+                      && reloadedV10.SubstitutionRules[0].Trigger == "addr",
+                      "config v10 reload keeps the keys/rules and does not migrate again", "");
+
                 AppConfig defaultsCfg = new AppConfig();
                 uint defMods, defVk;
                 Check(defaultsCfg.HotkeyLastWord == "Ctrl+Shift+1" && defaultsCfg.HotkeySelection == "Ctrl+Shift+2",
@@ -515,6 +609,12 @@ namespace KeyFlow
                       "hotkey=" + defaultsCfg.HotkeyAddWord + " fix=" + defaultsCfg.FixStuckShift);
                 Check(HotkeyWindow.ParseHotkey(defaultsCfg.HotkeyAddWord, out defMods, out defVk),
                       "default add-word hotkey parses", defaultsCfg.HotkeyAddWord);
+                Check(defaultsCfg.HotkeyCycleCase == "Ctrl+Shift+4" && defaultsCfg.SubstitutionsEnabled
+                      && defaultsCfg.SubstitutionMarker == "|" && defaultsCfg.SubstitutionRules.Count == 0,
+                      "defaults: hotkeyCycleCase=Ctrl+Shift+4, substitutions on, empty rules, marker | (v0.12)",
+                      "hotkey=" + defaultsCfg.HotkeyCycleCase + " marker=" + defaultsCfg.SubstitutionMarker);
+                Check(HotkeyWindow.ParseHotkey(defaultsCfg.HotkeyCycleCase, out defMods, out defVk),
+                      "default cycle-case hotkey parses", defaultsCfg.HotkeyCycleCase);
                 Check(defaultsCfg.UserWords.Count == 0 && defaultsCfg.LearnedWords.Count == 0
                       && defaultsCfg.LearningEnabled,
                       "defaults: empty dictionaries and learningEnabled=true", "");
@@ -567,10 +667,10 @@ namespace KeyFlow
                         for (int ci = 0; ci < form.Controls.Count; ci++)
                         {
                             Label lbl = form.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.11")) titleOk = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.12")) titleOk = true;
                         }
                         Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
-                              "settings dialog exposes userWords/learnedWords and the 0.11 title", form.Text);
+                              "settings dialog exposes userWords/learnedWords and the 0.12 title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -583,9 +683,9 @@ namespace KeyFlow
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
 
-            // ---- [6/16] user dictionary, learning and short words (v0.8) ----
+            // ---- [6/18] user dictionary, learning and short words (v0.8) ----
             Console.WriteLine();
-            Console.WriteLine("[6/16] user dictionary, learning and short words (v0.8, simulated events)");
+            Console.WriteLine("[6/18] user dictionary, learning and short words (v0.8, simulated events)");
             Mark("user dictionary + learning");
             IntPtr fakeHwnd = (IntPtr)0x00012345; // shared with the simulated-event sections below
             string dictTempDir = Path.Combine(Path.GetTempPath(), "keyflow-dict-" + Guid.NewGuid().ToString("N"));
@@ -896,9 +996,9 @@ namespace KeyFlow
                         for (int ci = 0; ci < form2.Controls.Count; ci++)
                         {
                             Label lbl = form2.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.11")) title2Ok = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.12")) title2Ok = true;
                         }
-                        Check(title2Ok, "settings dialog: version title is 0.11", form2.Text);
+                        Check(title2Ok, "settings dialog: version title is 0.12", form2.Text);
                         System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                         System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",
@@ -929,6 +1029,22 @@ namespace KeyFlow
                               "settings dialog: stuck-Shift checkbox and add-word hotkey exist", "");
                         ((System.Windows.Forms.CheckBox)fiStuck.GetValue(form2)).Checked = false;
                         ((System.Windows.Forms.TextBox)fiAddHotkey.GetValue(form2)).Text = "Alt+Shift+A";
+                        // v0.12: cycle-case hotkey and substitution controls
+                        System.Reflection.FieldInfo fiCycleHotkey = typeof(SettingsForm).GetField("_txtHotkeyCycleCase",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiSubstEnabled = typeof(SettingsForm).GetField("_chkSubstitutions",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiSubstText = typeof(SettingsForm).GetField("_txtSubstitutions",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        System.Reflection.FieldInfo fiSubstMarker = typeof(SettingsForm).GetField("_txtSubstMarker",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        Check(fiCycleHotkey != null && fiSubstEnabled != null && fiSubstText != null
+                              && fiSubstMarker != null,
+                              "settings dialog: cycle-case hotkey and substitution controls exist", "");
+                        ((System.Windows.Forms.TextBox)fiCycleHotkey.GetValue(form2)).Text = "Alt+Shift+4";
+                        ((System.Windows.Forms.CheckBox)fiSubstEnabled.GetValue(form2)).Checked = false;
+                        ((System.Windows.Forms.TextBox)fiSubstMarker.GetValue(form2)).Text = "~";
+                        ((System.Windows.Forms.TextBox)fiSubstText.GetValue(form2)).Text = "addr = Moscow\r\n!bad = x";
                         Check(((System.Windows.Forms.Button)fiClear.GetValue(form2)).Text == "Clear learned words",
                               "settings dialog: 'Clear learned words' button exists", "");
                         System.Reflection.MethodInfo clear = typeof(SettingsForm).GetMethod("ClearLearnedWords",
@@ -953,6 +1069,17 @@ namespace KeyFlow
                         Check(!form2.Result.FixStuckShift && form2.Result.HotkeyAddWord == "Alt+Shift+A",
                               "settings dialog: fixStuckShift and hotkeyAddWord saved from the controls (v0.11)",
                               "fix=" + form2.Result.FixStuckShift + " hotkey=" + form2.Result.HotkeyAddWord);
+                        Check(!form2.Result.SubstitutionsEnabled && form2.Result.HotkeyCycleCase == "Alt+Shift+4"
+                              && form2.Result.SubstitutionMarker == "~"
+                              && form2.Result.SubstitutionRules.Count == 2
+                              && form2.Result.SubstitutionRules[0].Trigger == "addr"
+                              && form2.Result.SubstitutionRules[0].Replacement == "Moscow"
+                              && form2.Result.SubstitutionRules[0].Enabled
+                              && form2.Result.SubstitutionRules[1].Trigger == "bad"
+                              && !form2.Result.SubstitutionRules[1].Enabled,
+                              "settings dialog: cycle-case hotkey and substitutions saved from the controls (v0.12)",
+                              "hotkey=" + form2.Result.HotkeyCycleCase + " rules=" + form2.Result.SubstitutionRules.Count
+                              + " marker=" + form2.Result.SubstitutionMarker);
                     }
                 }
                 catch (Exception ex)
@@ -966,9 +1093,9 @@ namespace KeyFlow
                 try { if (Directory.Exists(dictTempDir)) Directory.Delete(dictTempDir, true); } catch { }
             }
 
-            // ---- [7/16] word forms in the dictionary: Snowball/Porter stemmer (v0.11) ----
+            // ---- [7/18] word forms in the dictionary: Snowball/Porter stemmer (v0.11) ----
             Console.WriteLine();
-            Console.WriteLine("[7/16] dictionary word forms: Snowball RU + Porter EN stems (v0.11, pure modules)");
+            Console.WriteLine("[7/18] dictionary word forms: Snowball RU + Porter EN stems (v0.11, pure modules)");
             Mark("word forms + stemmer");
 
             // (a) the Russian Snowball stemmer against 120 OFFICIAL word/stem pairs
@@ -1127,9 +1254,9 @@ namespace KeyFlow
             WordDictionary.SyncFromConfig(formsCfg);
             CheckEq(WordDictionary.StemOf("\u0418\u0432\u0430\u043D\u0430"), "\u0438\u0432\u0430", "dictionary: SyncFromConfig warms the stem cache");
 
-            // ---- [8/16] word buffer behaviour ----
+            // ---- [8/18] word buffer behaviour ----
             Console.WriteLine();
-            Console.WriteLine("[8/16] word buffer (pipeline state machine, no hook installed)");
+            Console.WriteLine("[8/18] word buffer (pipeline state machine, no hook installed)");
             Mark("word buffer");
             WordBuffer wb = new WordBuffer();
             string word = "ghbdtn";
@@ -1146,9 +1273,9 @@ namespace KeyFlow
             wb.Reset();
             Check(!wb.Dropped, "reset clears overflow flag", "");
 
-            // ---- [9/16] JSON + hotkey parsing ----
+            // ---- [9/18] JSON + hotkey parsing ----
             Console.WriteLine();
-            Console.WriteLine("[9/16] JSON reader/writer and hotkey parsing");
+            Console.WriteLine("[9/18] JSON reader/writer and hotkey parsing");
             Mark("JSON + hotkeys");
             string js = "{\"a\":[1,2.5,true,null,\"x\\n\\\"y\\\"\"],\"b\":{\"c\":-3e2},\"d\":\"\\u0439\"}";
             object parsed = Json.Parse(js);
@@ -1172,9 +1299,9 @@ namespace KeyFlow
             Check(!HotkeyWindow.ParseHotkey("F25", out mods, out vk), "reject F25", "");
             Check(!HotkeyWindow.ParseHotkey("Ctrl+NoSuchKey", out mods, out vk), "reject unknown key name", "");
 
-            // ---- [10/16] pipeline integration (simulated key events) ----
+            // ---- [10/18] pipeline integration (simulated key events) ----
             Console.WriteLine();
-            Console.WriteLine("[10/16] pipeline integration (simulated key events; hook not installed, no input sent)");
+            Console.WriteLine("[10/18] pipeline integration (simulated key events; hook not installed, no input sent)");
             Mark("pipeline integration");
             AppConfig pipeCfg = new AppConfig();
             pipeCfg.Enabled = true;
@@ -1460,9 +1587,9 @@ namespace KeyFlow
             Check(hotOk, "hotkey toggle returns true", "");
             CheckPlan(recHot, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "hotkey toggle retypes the buffer");
 
-            // ---- [11/16] double Left Shift layout toggle ----
+            // ---- [11/18] double Left Shift layout toggle ----
             Console.WriteLine();
-            Console.WriteLine("[11/16] double Left Shift layout toggle (simulated key events, no hook, no input)");
+            Console.WriteLine("[11/18] double Left Shift layout toggle (simulated key events, no hook, no input)");
             Mark("double-shift toggle");
 
             // gesture recognition (same detector as v0.2)
@@ -1858,9 +1985,9 @@ namespace KeyFlow
                 try { if (Directory.Exists(pinTempDir)) Directory.Delete(pinTempDir, true); } catch { }
             }
 
-            // ---- [12/16] stuck Shift normalization (v0.11) ----
+            // ---- [12/18] stuck Shift normalization (v0.11) ----
             Console.WriteLine();
-            Console.WriteLine("[12/16] stuck Shift case fix (v0.11, pure module + simulated key events)");
+            Console.WriteLine("[12/18] stuck Shift case fix (v0.11, pure module + simulated key events)");
             Mark("stuck shift");
             long stuckClock = 9100000;
             AppConfig stuckCfg = new AppConfig();
@@ -1965,9 +2092,147 @@ namespace KeyFlow
                       "stuck shift + layout conversion: one retype carries the case fix, then the conversion");
             Check(bothStuckCfg.UserWords.Contains("ckjdj"), "stuck shift: fixStuckShift works together with userWords", "");
 
-            // ---- [13/16] game auto-detection ----
+            // ---- [13/18] selection case cycle (v0.12) ----
             Console.WriteLine();
-            Console.WriteLine("[13/16] game auto-detection (fake window probe, no real games)");
+            Console.WriteLine("[13/18] selection case cycle: Lower -> Title -> UPPER (v0.12, fake selection accessor)");
+            Mark("case cycle");
+
+            // (a) the pure CaseCycler module
+            CheckEq(CaseCycler.Apply("\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440", CaseCycler.StateTitle), "\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440",
+                    "case cycle: title case (each word)");
+            CheckEq(CaseCycler.Apply("\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440", CaseCycler.StateUpper), "\u041F\u0420\u0418\u0412\u0415\u0422 \u041C\u0418\u0420", "case cycle: upper case");
+            CheckEq(CaseCycler.Apply("\u041F\u0420\u0418\u0412\u0415\u0422 \u041C\u0418\u0420", CaseCycler.StateLower), "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440", "case cycle: lower case");
+            CheckEq(CaseCycler.Next("\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440"), "\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440", "case cycle: lower -> title");
+            CheckEq(CaseCycler.Next("\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440"), "\u041F\u0420\u0418\u0412\u0415\u0422 \u041C\u0418\u0420", "case cycle: title -> upper");
+            CheckEq(CaseCycler.Next("\u041F\u0420\u0418\u0412\u0415\u0422 \u041C\u0418\u0420"), "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440", "case cycle: upper -> lower (full circle)");
+            Check(CaseCycler.Detect("\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440") == CaseCycler.StateLower, "case cycle: detect lower", "");
+            Check(CaseCycler.Detect("\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440") == CaseCycler.StateTitle, "case cycle: detect title", "");
+            Check(CaseCycler.Detect("\u041F\u0420\u0418\u0412\u0415\u0422 \u041C\u0418\u0420") == CaseCycler.StateUpper, "case cycle: detect upper", "");
+            Check(CaseCycler.Detect("\u041F\u0440\u0418\u0432\u0415\u0442") == CaseCycler.StateUnknown, "case cycle: mixed case is unknown", "");
+            CheckEq(CaseCycler.Next("\u041F\u0440\u0418\u0432\u0415\u0442"), "\u041F\u0440\u0438\u0432\u0435\u0442", "case cycle: mixed case -> title");
+            CheckEq(CaseCycler.Apply("\u0446\u0435\u043D\u0430 2024!?", CaseCycler.StateTitle), "\u0426\u0435\u043D\u0430 2024!?",
+                    "case cycle: digits and punctuation are preserved");
+            CheckEq(CaseCycler.Next("\u0426\u0415\u041D\u0410 2024!?"), "\u0446\u0435\u043D\u0430 2024!?", "case cycle: upper -> lower keeps digits/punctuation");
+            Check(!CaseCycler.HasLetters("123 !?"), "case cycle: digits/punctuation have no letters", "");
+            CheckEq(CaseCycler.Next("123 !?"), "123 !?", "case cycle: text without letters never changes");
+            CheckEq(CaseCycler.Next("a"), "A", "case cycle: a single letter still moves (lower -> upper visually)");
+            CheckEq(CaseCycler.Next("A"), "a", "case cycle: a single letter never gets stuck");
+
+            // (b) pipeline with a fake selection accessor: the three states by circle
+            long ccClock = 30000000;
+            AppConfig ccCfg = new AppConfig();
+            ccCfg.Enabled = true;
+            ccCfg.Mode = AppConfig.ModeActive;
+            ccCfg.LogDecisions = true;
+            ccCfg.LearningEnabled = false;
+            RecordingCorrector recCc = new RecordingCorrector();
+            KeyboardPipeline pipeCc = new KeyboardPipeline(ccCfg,
+                new Detector(models, DetectorOptions.FromConfig(ccCfg)), recCc,
+                delegate { return ccClock; }, new GameDetector(ccCfg, new FakeWindowProbe()));
+            FakeSelectionAccessor fakeSel = new FakeSelectionAccessor("\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440");
+            CheckEq(pipeCc.CycleSelectionCase(fakeSel, fakeHwnd, null), "\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440",
+                    "case cycle pipeline: first press -> Title");
+            Check(fakeSel.Reads == 1 && fakeSel.Writes == 1, "case cycle pipeline: one read + one write",
+                  "reads=" + fakeSel.Reads + " writes=" + fakeSel.Writes);
+            CheckEq(pipeCc.CycleSelectionCase(fakeSel, fakeHwnd, null), "\u041F\u0420\u0418\u0412\u0415\u0422 \u041C\u0418\u0420",
+                    "case cycle pipeline: second press -> UPPER");
+            CheckEq(pipeCc.CycleSelectionCase(fakeSel, fakeHwnd, null), "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440",
+                    "case cycle pipeline: third press -> lower again (cycle)");
+            Check(pipeCc.CaseCycles == 3, "case cycle pipeline: CaseCycles counter", "got " + pipeCc.CaseCycles);
+            Check(recCc.Retypes.Count == 0 && recCc.LayoutSwitches.Count == 0,
+                  "case cycle pipeline: no layout retype and no layout switch",
+                  "retypes=" + recCc.Retypes.Count + " switches=" + recCc.LayoutSwitches.Count);
+
+            // (c) no-op paths
+            FakeSelectionAccessor emptySel = new FakeSelectionAccessor("");
+            Check(pipeCc.CycleSelectionCase(emptySel, fakeHwnd, null) == null && emptySel.Writes == 0,
+                  "case cycle: an empty selection is a no-op", "");
+            FakeSelectionAccessor digitSel = new FakeSelectionAccessor("123 !?");
+            Check(pipeCc.CycleSelectionCase(digitSel, fakeHwnd, null) == null && digitSel.Writes == 0,
+                  "case cycle: a selection without letters is a no-op", "");
+            FakeSelectionAccessor failingSel = new FakeSelectionAccessor("\u043F\u0440\u0438\u0432\u0435\u0442");
+            failingSel.WriteResult = false;
+            Check(pipeCc.CycleSelectionCase(failingSel, fakeHwnd, null) == null,
+                  "case cycle: a failed paste is a no-op", "");
+            FakeSelectionAccessor unreadableSel = new FakeSelectionAccessor(null);
+            unreadableSel.ReadError = "fake copy failure";
+            Check(pipeCc.CycleSelectionCase(unreadableSel, fakeHwnd, null) == null,
+                  "case cycle: an unreadable selection is a no-op with a logged reason", "");
+
+            // (d) gating: monitor/disabled/game/password never touch the selection
+            AppConfig ccMonCfg = ccCfg.Clone();
+            ccMonCfg.Mode = AppConfig.ModeMonitor;
+            KeyboardPipeline pipeCcMon = new KeyboardPipeline(ccMonCfg,
+                new Detector(models, DetectorOptions.FromConfig(ccMonCfg)), new RecordingCorrector(),
+                delegate { return ccClock; }, new GameDetector(ccMonCfg, new FakeWindowProbe()));
+            FakeSelectionAccessor monSel = new FakeSelectionAccessor("\u043F\u0440\u0438\u0432\u0435\u0442");
+            Check(pipeCcMon.CycleSelectionCase(monSel, fakeHwnd, null) == null && monSel.Reads == 0,
+                  "case cycle: monitor mode refuses BEFORE reading the selection", "");
+            AppConfig ccOffCfg = ccCfg.Clone();
+            ccOffCfg.Enabled = false;
+            KeyboardPipeline pipeCcOff = new KeyboardPipeline(ccOffCfg,
+                new Detector(models, DetectorOptions.FromConfig(ccOffCfg)), new RecordingCorrector(),
+                delegate { return ccClock; }, new GameDetector(ccOffCfg, new FakeWindowProbe()));
+            FakeSelectionAccessor offSel = new FakeSelectionAccessor("\u043F\u0440\u0438\u0432\u0435\u0442");
+            Check(pipeCcOff.CycleSelectionCase(offSel, fakeHwnd, null) == null && offSel.Reads == 0,
+                  "case cycle: a disabled pipeline refuses", "");
+            AppConfig ccGameCfg = ccCfg.Clone();
+            ccGameCfg.GameProcesses.Add("steam.exe");
+            KeyboardPipeline pipeCcGame = new KeyboardPipeline(ccGameCfg,
+                new Detector(models, DetectorOptions.FromConfig(ccGameCfg)), new RecordingCorrector(),
+                delegate { return ccClock; }, new GameDetector(ccGameCfg, new FakeWindowProbe()));
+            FakeSelectionAccessor gameSel = new FakeSelectionAccessor("\u043F\u0440\u0438\u0432\u0435\u0442");
+            Check(pipeCcGame.CycleSelectionCase(gameSel, fakeHwnd, "steam.exe") == null && gameSel.Reads == 0,
+                  "case cycle: a game window is refused", "");
+            IntPtr ccPwdHwnd = (IntPtr)0x00088801;
+            FakeContextProbe ccCtx = new FakeContextProbe();
+            ccCtx.Set(ccPwdHwnd, true, true, true, "ControlType.Edit", "Win32");
+            KeyboardPipeline pipeCcPwd = new KeyboardPipeline(ccCfg,
+                new Detector(models, DetectorOptions.FromConfig(ccCfg)), new RecordingCorrector(),
+                delegate { return ccClock; }, new GameDetector(ccCfg, new FakeWindowProbe()),
+                new FakeKeyboardHook(), ccCtx);
+            pipeCcPwd.RefreshContextSnapshot(ccPwdHwnd, ccClock);
+            FakeSelectionAccessor pwdSel = new FakeSelectionAccessor("\u043F\u0440\u0438\u0432\u0435\u0442");
+            Check(pipeCcPwd.CycleSelectionCase(pwdSel, ccPwdHwnd, null) == null && pwdSel.Reads == 0,
+                  "case cycle: a password field is refused (UIA gating)", "");
+
+            // (e) ClipboardSelectionAccessor: Ctrl+C / Ctrl+V + clipboard save/restore,
+            //     exercised with a fake clipboard and fake chords (the real one is never touched)
+            string fakeClipboard = "user clipboard";
+            string fakeSelection = "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440";
+            int fakeSeq = 100;
+            bool fakePaste = false;
+            ClipboardSelectionAccessor fakeAcc = new ClipboardSelectionAccessor(
+                delegate { return fakeClipboard; },
+                delegate(string text) { fakeClipboard = text; return true; },
+                delegate { return (uint)fakeSeq; },
+                delegate { fakeClipboard = fakeSelection; fakeSeq++; },
+                delegate { fakePaste = true; fakeSelection = fakeClipboard; },
+                delegate(int ms) { });
+            string accError;
+            string accRead = fakeAcc.Read(out accError);
+            CheckEq(accRead, "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440", "case accessor: Ctrl+C copies the current selection");
+            Check(accError == null && fakeClipboard == "user clipboard",
+                  "case accessor: after Read the user clipboard is restored immediately", fakeClipboard);
+            bool accWrite = fakeAcc.Write("\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440", out accError);
+            Check(accWrite && fakePaste && fakeSelection == "\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440",
+                  "case accessor: Write pastes the new text over the selection", fakeSelection);
+            Check(fakeClipboard == "user clipboard", "case accessor: the user clipboard is RESTORED after the paste",
+                  fakeClipboard);
+            int fakeSeq2 = 7;
+            ClipboardSelectionAccessor noCopyAcc = new ClipboardSelectionAccessor(
+                delegate { return "x"; },
+                delegate(string text) { return true; },
+                delegate { return (uint)fakeSeq2; },
+                delegate { },
+                delegate { },
+                delegate(int ms) { });
+            Check(noCopyAcc.Read(out accError) == null && accError != null,
+                  "case accessor: when Ctrl+C copies nothing Read returns null with an error", accError);
+
+            // ---- [14/18] game auto-detection ----
+            Console.WriteLine();
+            Console.WriteLine("[14/18] game auto-detection (fake window probe, no real games)");
             Mark("game auto-detection");
             IntPtr gameHwnd = (IntPtr)0x00022222;
             AppConfig gameCfg = new AppConfig();
@@ -2023,9 +2288,9 @@ namespace KeyFlow
             PressVk(pipeGame, Native.VK_SPACE, false, "en", fakeHwnd, "chrome.exe");
             CheckPlan(recGame, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "non-game window in the same pipeline still converts");
 
-            // ---- [14/16] hook unload in games + manual pause (fake hook) ----
+            // ---- [15/18] hook unload in games + manual pause (fake hook) ----
             Console.WriteLine();
-            Console.WriteLine("[14/16] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
+            Console.WriteLine("[15/18] hook unload in games + manual pause (fake hook, a real WH_KEYBOARD_LL is never installed)");
             Mark("hook suspend/pause");
 
             long hookClock = 9000000;
@@ -2139,9 +2404,9 @@ namespace KeyFlow
             Check(offHookPipe.Install() && fakeHook5.InstallCount == 0 && !fakeHook5.Installed,
                   "disabled: Install() does not install the hook", "");
 
-            // ---- [15/16] UI Automation context gating ----
+            // ---- [16/18] UI Automation context gating ----
             Console.WriteLine();
-            Console.WriteLine("[15/16] UI Automation context gating (v0.9, fake probe; the real UIA is never called)");
+            Console.WriteLine("[16/18] UI Automation context gating (v0.9, fake probe; the real UIA is never called)");
             Mark("UIA context gating");
             string uiaTempDir = Path.Combine(Path.GetTempPath(), "keyflow-uia-" + Guid.NewGuid().ToString("N"));
             try
@@ -2157,7 +2422,7 @@ namespace KeyFlow
                       "uia: default gating is password-only", uiaDefaults.UiaGating);
                 Check(uiaDefaults.UiaTimeoutMs == AppConfig.DefaultUiaTimeoutMs,
                       "uia: default timeout is 80 ms", "got " + uiaDefaults.UiaTimeoutMs);
-                Check(AppConfig.SchemaVersion == 9, "uia: config schema version is 9 (v0.11)", "got " + AppConfig.SchemaVersion);
+                Check(AppConfig.SchemaVersion == 10, "uia: config schema version is 10 (v0.12)", "got " + AppConfig.SchemaVersion);
                 IContextProbe defaultProbe = UiaContext.CreateDefaultProbe(new AppConfig());
                 Check(defaultProbe is CachedContextProbe, "uia: the production probe is cached",
                       defaultProbe == null ? "(null)" : defaultProbe.GetType().Name);
@@ -2392,9 +2657,9 @@ namespace KeyFlow
                 try { if (Directory.Exists(uiaTempDir)) Directory.Delete(uiaTempDir, true); } catch { }
             }
 
-            // ---- [16/16] add word to dictionary (v0.11) ----
+            // ---- [17/18] add word to dictionary (v0.11) ----
             Console.WriteLine();
-            Console.WriteLine("[16/16] add word to dictionary: Ctrl+Shift+3 / tray (v0.11, injected selection source)");
+            Console.WriteLine("[17/18] add word to dictionary: Ctrl+Shift+3 / tray (v0.11, injected selection source)");
             Mark("add word to dictionary");
             string addTempDir = Path.Combine(Path.GetTempPath(), "keyflow-addword-" + Guid.NewGuid().ToString("N"));
             try
@@ -2510,6 +2775,232 @@ namespace KeyFlow
             {
                 Logger.Init(null, true);
                 try { if (Directory.Exists(addTempDir)) Directory.Delete(addTempDir, true); } catch { }
+            }
+
+            // ---- [18/18] substitutions: word triggers -> templates (v0.12) ----
+            Console.WriteLine();
+            Console.WriteLine("[18/18] substitutions: word triggers -> templates (v0.12, pure module + simulated key events)");
+            Mark("substitutions");
+
+            // (a) the pure Substitutions module
+            List<SubstitutionRule> subRules = new List<SubstitutionRule>();
+            subRules.Add(new SubstitutionRule("\u0430\u0434\u0440\u0435\u0441", "\u041C\u043E\u0441\u043A\u0432\u0430, \u0443\u043B. \u041B\u0435\u043D\u0438\u043D\u0430, 1", true));
+            subRules.Add(new SubstitutionRule("sig", "line1\nline2", true));
+            subRules.Add(new SubstitutionRule("off", "X", false));
+            CheckEq(Substitutions.FindMatch(subRules, "\u0430\u0434\u0440\u0435\u0441").Trigger, "\u0430\u0434\u0440\u0435\u0441", "substitutions: exact trigger match");
+            Check(Substitutions.FindMatch(subRules, "\u0410\u0414\u0420\u0415\u0421") != null, "substitutions: case-insensitive fallback match", "");
+            Check(Substitutions.FindMatch(subRules, "off") == null, "substitutions: disabled rules are skipped", "");
+            Check(Substitutions.FindMatch(subRules, "nope") == null, "substitutions: an unknown word matches nothing", "");
+            Check(Substitutions.FindMatch(null, "\u0430\u0434\u0440\u0435\u0441") == null && Substitutions.FindMatch(subRules, "") == null,
+                  "substitutions: null/empty inputs never match", "");
+            List<SubstitutionRule> exactRules = new List<SubstitutionRule>();
+            exactRules.Add(new SubstitutionRule("iOS", "EXACT", true));
+            exactRules.Add(new SubstitutionRule("ios", "LOWER", true));
+            CheckEq(Substitutions.FindMatch(exactRules, "iOS").Replacement, "EXACT",
+                    "substitutions: the case-sensitive match wins over the case-insensitive one");
+            CheckEq(Substitutions.FindMatch(exactRules, "IOS").Replacement, "EXACT",
+                    "substitutions: the first case-insensitive rule wins for other spellings");
+
+            SubstitutionResult subR1 = Substitutions.Apply(subRules[0], "|");
+            CheckEq(subR1.Text, "\u041C\u043E\u0441\u043A\u0432\u0430, \u0443\u043B. \u041B\u0435\u043D\u0438\u043D\u0430, 1", "substitutions: no marker -> text unchanged");
+            Check(subR1.CursorBack == 0 && !subR1.HasCursor, "substitutions: no marker -> no caret back-off", "");
+            SubstitutionResult subR2 = Substitutions.Apply(new SubstitutionRule("x", "Hello, |!", true), "|");
+            CheckEq(subR2.Text, "Hello, !", "substitutions: the caret marker is removed");
+            Check(subR2.HasCursor && subR2.CursorBack == 1, "substitutions: caret moved before the tail",
+                  "back=" + subR2.CursorBack);
+            SubstitutionResult subR3 = Substitutions.Apply(new SubstitutionRule("x", "a|b\nc", true), "|");
+            CheckEq(subR3.Text, "ab\nc", "substitutions: multi-line template keeps the newline");
+            Check(subR3.CursorBack == 3, "substitutions: the caret back-off counts the newline",
+                  "back=" + subR3.CursorBack);
+            SubstitutionResult subR4 = Substitutions.Apply(new SubstitutionRule("x", "a^b", true), "^");
+            CheckEq(subR4.Text, "ab", "substitutions: a custom marker character works");
+            Check(Substitutions.NormalizeMarker("") == "|" && Substitutions.NormalizeMarker("marker") == "m"
+                  && Substitutions.NormalizeMarker(null) == "|",
+                  "substitutions: the marker is normalized to one character (default |)", "");
+
+            List<SubstitutionRule> parsedRules = Substitutions.ParseLines(
+                "addr = Moscow\r\n!bad = x\r\nsig = line1\\nline2\r\n# comment line\r\n");
+            Check(parsedRules.Count == 3, "substitutions: ParseLines reads three rules", "count=" + parsedRules.Count);
+            Check(parsedRules.Count == 3 && parsedRules[0].Trigger == "addr" && parsedRules[0].Replacement == "Moscow"
+                  && parsedRules[0].Enabled,
+                  "substitutions: ParseLines 'trigger = replacement'", "");
+            Check(parsedRules.Count == 3 && !parsedRules[1].Enabled && parsedRules[1].Trigger == "bad",
+                  "substitutions: a leading '!' disables a rule", "");
+            Check(parsedRules.Count == 3 && parsedRules[2].Replacement == "line1\nline2",
+                  "substitutions: the \\n escape is decoded by ParseLines", "");
+            string subFormatted = Substitutions.FormatLines(parsedRules);
+            List<SubstitutionRule> subReparsed = Substitutions.ParseLines(subFormatted);
+            Check(subReparsed.Count == 3 && subReparsed[2].Replacement == "line1\nline2"
+                  && !subReparsed[1].Enabled && subReparsed[0].Replacement == "Moscow",
+                  "substitutions: FormatLines/ParseLines roundtrip", subFormatted);
+            List<SubstitutionRule> rawSubRules = new List<SubstitutionRule>();
+            rawSubRules.Add(new SubstitutionRule("  addr  ", "X", true));
+            rawSubRules.Add(new SubstitutionRule("addr", "Y", true));
+            rawSubRules.Add(new SubstitutionRule("", "Z", true));
+            rawSubRules.Add(null);
+            List<SubstitutionRule> normalizedSubRules = Substitutions.NormalizeRules(rawSubRules);
+            Check(normalizedSubRules.Count == 1 && normalizedSubRules[0].Trigger == "addr"
+                  && normalizedSubRules[0].Replacement == "X",
+                  "substitutions: NormalizeRules trims, drops empties and duplicates",
+                  "count=" + normalizedSubRules.Count);
+
+            // (b) pipeline: a matched trigger replaces the word, no layout conversion
+            string subTempDir = Path.Combine(Path.GetTempPath(), "keyflow-subst-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(subTempDir);
+                string subLog = Path.Combine(subTempDir, "subst.log");
+                Logger.Init(subLog, true);
+                long subClock = 31000000;
+                AppConfig subCfg = new AppConfig();
+                subCfg.Enabled = true;
+                subCfg.Mode = AppConfig.ModeActive;
+                subCfg.LogDecisions = true;
+                subCfg.LearningEnabled = false;
+                subCfg.SubstitutionRules.Add(new SubstitutionRule("\u0430\u0434\u0440\u0435\u0441", "\u041C\u043E\u0441\u043A\u0432\u0430, \u0443\u043B. \u041B\u0435\u043D\u0438\u043D\u0430, 1", true));
+                subCfg.SubstitutionRules.Add(new SubstitutionRule("sig", "line1\nline2", true));
+                subCfg.SubstitutionRules.Add(new SubstitutionRule("hello", "Hello, |!", true));
+                Detector subDet = new Detector(models, DetectorOptions.FromConfig(subCfg));
+                RecordingCorrector recSub = new RecordingCorrector();
+                KeyboardPipeline pipeSub = new KeyboardPipeline(subCfg, subDet, recSub,
+                    delegate { return subClock; }, new GameDetector(subCfg, new FakeWindowProbe()));
+                FeedChars(pipeSub, "\u0430\u0434\u0440\u0435\u0441", "ru", fakeHwnd, null);
+                PressVk(pipeSub, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+                Check(recSub.Substitutes.Count == 1, "substitutions: a simple trigger fires on the terminator",
+                      "substitutes=" + recSub.Substitutes.Count);
+                CheckEq(recSub.Substitutes[0], "5|\u041C\u043E\u0441\u043A\u0432\u0430, \u0443\u043B. \u041B\u0435\u043D\u0438\u043D\u0430, 1|0", "substitutions: backspaces=trigger length, no caret move");
+                Check(recSub.Retypes.Count == 0, "substitutions: no layout retype for a matched trigger", "");
+                Check(pipeSub.SubstitutionsApplied == 1, "substitutions: SubstitutionsApplied counter",
+                      "got " + pipeSub.SubstitutionsApplied);
+                Check(pipeSub.PeekSegment(fakeHwnd, subClock) == null,
+                      "substitutions: the template is not remembered as a layout segment", "");
+                FeedChars(pipeSub, "sig", "en", fakeHwnd, null);
+                PressVk(pipeSub, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recSub.Substitutes.Count == 2 && recSub.Substitutes[1] == "3|line1\nline2|0",
+                      "substitutions: a multi-line template is typed as one replacement",
+                      recSub.Substitutes.Count > 1 ? recSub.Substitutes[1] : "(none)");
+                FeedChars(pipeSub, "hello", "en", fakeHwnd, null);
+                PressVk(pipeSub, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recSub.Substitutes.Count == 3 && recSub.Substitutes[2] == "5|Hello, !|1",
+                      "substitutions: the cursor marker keeps the caret before the tail",
+                      recSub.Substitutes.Count > 2 ? recSub.Substitutes[2] : "(none)");
+
+                // (c) a punctuation terminator is not swallowed by the substitution
+                RecordingCorrector recSubPunct = new RecordingCorrector();
+                AppConfig subPunctCfg = subCfg.Clone();
+                subPunctCfg.SubstitutionRules.Clear();
+                subPunctCfg.SubstitutionRules.Add(new SubstitutionRule("sig", "SIGNATURE", true));
+                KeyboardPipeline pipeSubPunct = new KeyboardPipeline(subPunctCfg,
+                    new Detector(models, DetectorOptions.FromConfig(subPunctCfg)), recSubPunct,
+                    delegate { return subClock; }, new GameDetector(subPunctCfg, new FakeWindowProbe()));
+                FeedChars(pipeSubPunct, "sig", "en", fakeHwnd, null);
+                bool subSuppressed = pipeSubPunct.HandleKeyDown(Native.VK_OEM_PERIOD, false, false, "en", fakeHwnd, false, null);
+                Check(!subSuppressed, "substitutions: the punctuation keystroke still reaches the application", "");
+                Check(recSubPunct.Substitutes.Count == 1 && recSubPunct.Substitutes[0] == "3|SIGNATURE|0",
+                      "substitutions: the word is replaced before the punctuation arrives", "");
+
+                // (d) disabled rule / global switch -> the usual layout conversion happens
+                AppConfig subDisabledCfg = subCfg.Clone();
+                subDisabledCfg.SubstitutionRules.Clear();
+                subDisabledCfg.SubstitutionRules.Add(new SubstitutionRule("ghbdtn", "TEMPLATE", false));
+                RecordingCorrector recSubDisabled = new RecordingCorrector();
+                KeyboardPipeline pipeSubDisabled = new KeyboardPipeline(subDisabledCfg,
+                    new Detector(models, DetectorOptions.FromConfig(subDisabledCfg)), recSubDisabled,
+                    delegate { return subClock; }, new GameDetector(subDisabledCfg, new FakeWindowProbe()));
+                FeedLetters(pipeSubDisabled, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeSubDisabled, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recSubDisabled.Substitutes.Count == 0, "substitutions: a disabled rule does not fire", "");
+                CheckPlan(recSubDisabled, 0, 6, "\u043F\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "substitutions: a disabled rule falls back to the layout conversion");
+                AppConfig subGlobalOffCfg = subCfg.Clone();
+                subGlobalOffCfg.SubstitutionsEnabled = false;
+                subGlobalOffCfg.SubstitutionRules.Clear();
+                subGlobalOffCfg.SubstitutionRules.Add(new SubstitutionRule("ghbdtn", "TEMPLATE", true));
+                RecordingCorrector recSubGlobalOff = new RecordingCorrector();
+                KeyboardPipeline pipeSubGlobalOff = new KeyboardPipeline(subGlobalOffCfg,
+                    new Detector(models, DetectorOptions.FromConfig(subGlobalOffCfg)), recSubGlobalOff,
+                    delegate { return subClock; }, new GameDetector(subGlobalOffCfg, new FakeWindowProbe()));
+                FeedLetters(pipeSubGlobalOff, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeSubGlobalOff, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recSubGlobalOff.Substitutes.Count == 0, "substitutions: substitutionsEnabled=false disables everything", "");
+                CheckPlan(recSubGlobalOff, 0, 6, "\u043F\u0440\u0438\u0432\u0435\u0442", "ru",
+                          "substitutions: global switch off -> the layout conversion still works");
+
+                // (e) ORDER: an explicit template wins over the layout conversion
+                AppConfig subConflictCfg = subCfg.Clone();
+                subConflictCfg.SubstitutionRules.Clear();
+                subConflictCfg.SubstitutionRules.Add(new SubstitutionRule("ghbdtn", "TEMPLATE", true));
+                RecordingCorrector recSubConflict = new RecordingCorrector();
+                KeyboardPipeline pipeSubConflict = new KeyboardPipeline(subConflictCfg,
+                    new Detector(models, DetectorOptions.FromConfig(subConflictCfg)), recSubConflict,
+                    delegate { return subClock; }, new GameDetector(subConflictCfg, new FakeWindowProbe()));
+                FeedLetters(pipeSubConflict, "ghbdtn", "en", fakeHwnd, null);
+                PressVk(pipeSubConflict, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recSubConflict.Substitutes.Count == 1 && recSubConflict.Substitutes[0] == "6|TEMPLATE|0",
+                      "substitutions: order -- substitution first, layout conversion never runs",
+                      recSubConflict.Substitutes.Count > 0 ? recSubConflict.Substitutes[0] : "(none)");
+                Check(recSubConflict.Retypes.Count == 0 && pipeSubConflict.Decisions == 0,
+                      "substitutions: a matched template skips the detector entirely",
+                      "retypes=" + recSubConflict.Retypes.Count + " decisions=" + pipeSubConflict.Decisions);
+
+                // (f) monitor mode: only a log line
+                AppConfig subMonCfg = subCfg.Clone();
+                subMonCfg.Mode = AppConfig.ModeMonitor;
+                RecordingCorrector recSubMon = new RecordingCorrector();
+                KeyboardPipeline pipeSubMon = new KeyboardPipeline(subMonCfg,
+                    new Detector(models, DetectorOptions.FromConfig(subMonCfg)), recSubMon,
+                    delegate { return subClock; }, new GameDetector(subMonCfg, new FakeWindowProbe()));
+                FeedChars(pipeSubMon, "\u0430\u0434\u0440\u0435\u0441", "ru", fakeHwnd, null);
+                PressVk(pipeSubMon, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+                Check(recSubMon.Substitutes.Count == 0, "substitutions: monitor mode never synthesizes input", "");
+
+                // (g) password fields are gated exactly like auto-conversion
+                IntPtr subPwdHwnd = (IntPtr)0x00088802;
+                FakeContextProbe subCtx = new FakeContextProbe();
+                subCtx.Set(subPwdHwnd, true, true, true, "ControlType.Edit", "Win32");
+                RecordingCorrector recSubPwd = new RecordingCorrector();
+                KeyboardPipeline pipeSubPwd = new KeyboardPipeline(subCfg,
+                    new Detector(models, DetectorOptions.FromConfig(subCfg)), recSubPwd,
+                    delegate { return subClock; }, new GameDetector(subCfg, new FakeWindowProbe()),
+                    new FakeKeyboardHook(), subCtx);
+                pipeSubPwd.RefreshContextSnapshot(subPwdHwnd, subClock);
+                FeedChars(pipeSubPwd, "\u0430\u0434\u0440\u0435\u0441", "ru", subPwdHwnd, null);
+                PressVk(pipeSubPwd, Native.VK_SPACE, false, "ru", subPwdHwnd, null);
+                Check(recSubPwd.Substitutes.Count == 0, "substitutions: a password field is never substituted", "");
+
+                // (h) a custom marker character from the config
+                AppConfig subMarkerCfg = subCfg.Clone();
+                subMarkerCfg.SubstitutionMarker = "^";
+                subMarkerCfg.SubstitutionRules.Clear();
+                subMarkerCfg.SubstitutionRules.Add(new SubstitutionRule("mail", "a^b", true));
+                RecordingCorrector recSubMarker = new RecordingCorrector();
+                KeyboardPipeline pipeSubMarker = new KeyboardPipeline(subMarkerCfg,
+                    new Detector(models, DetectorOptions.FromConfig(subMarkerCfg)), recSubMarker,
+                    delegate { return subClock; }, new GameDetector(subMarkerCfg, new FakeWindowProbe()));
+                FeedLetters(pipeSubMarker, "mail", "en", fakeHwnd, null);
+                PressVk(pipeSubMarker, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                Check(recSubMarker.Substitutes.Count == 1 && recSubMarker.Substitutes[0] == "4|ab|1",
+                      "substitutions: substitutionMarker from the config is honoured", "");
+
+                // (i) persistence
+                string subConfigPath = Path.Combine(subTempDir, "config-subst.json");
+                subCfg.Save(subConfigPath);
+                AppConfig subReloaded = AppConfig.Load(subConfigPath);
+                Check(subReloaded.SubstitutionRules.Count == 3
+                      && subReloaded.SubstitutionRules[0].Trigger == "\u0430\u0434\u0440\u0435\u0441"
+                      && subReloaded.SubstitutionRules[0].Replacement == "\u041C\u043E\u0441\u043A\u0432\u0430, \u0443\u043B. \u041B\u0435\u043D\u0438\u043D\u0430, 1"
+                      && subReloaded.SubstitutionRules[2].Replacement == "Hello, |!",
+                      "substitutions: rules persist in config.json",
+                      "count=" + subReloaded.SubstitutionRules.Count);
+
+                string subLogText = File.Exists(subLog) ? File.ReadAllText(subLog, Encoding.UTF8) : "";
+                Check(subLogText.Contains("action=substitute"), "substitutions: the applied substitution is logged", "");
+                Check(subLogText.Contains("action=would-substitute"), "substitutions: monitor mode logs would-substitute", "");
+            }
+            finally
+            {
+                Logger.Init(null, true);
+                try { if (Directory.Exists(subTempDir)) Directory.Delete(subTempDir, true); } catch { }
             }
 
             // ---- summary ----

@@ -13,6 +13,10 @@ namespace KeyFlow
         void Retype(int backspaces, string text, string targetLayout);
         string ConvertSelection(string sourceLayout, out string error);
         void SwitchLayout(string layout);
+        /// <summary>v0.12: replace the last <paramref name="backspaces"/> characters with a
+        /// substitution template; <paramref name="cursorBack"/> Left arrows are sent afterwards
+        /// (cursor marker support).  The keyboard layout is not touched.</summary>
+        void Substitute(int backspaces, string text, int cursorBack);
     }
 
     public sealed class Win32Corrector : ITextCorrector
@@ -31,6 +35,11 @@ namespace KeyFlow
         {
             Corrector.SwitchActiveLayout(layout);
         }
+
+        public void Substitute(int backspaces, string text, int cursorBack)
+        {
+            Corrector.Substitute(backspaces, text, cursorBack);
+        }
     }
 
     public static class Corrector
@@ -44,6 +53,35 @@ namespace KeyFlow
         public static void SendBackspaces(int count)
         {
             for (int i = 0; i < count; i++) Native.SendVirtualKey((ushort)Native.VK_BACK);
+        }
+
+        /// <summary>v0.12: send Ctrl+C (the copy chord used by the selection helpers).</summary>
+        public static void SendCopyChord()
+        {
+            SendCtrlKey(0x43); // 'C'
+        }
+
+        /// <summary>v0.12: send Ctrl+V (the paste chord used by the selection helpers).</summary>
+        public static void SendPasteChord()
+        {
+            SendCtrlKey(0x56); // 'V'
+        }
+
+        /// <summary>v0.12: send <paramref name="count"/> Left arrows (substitution cursor marker).</summary>
+        public static void SendArrowLeft(int count)
+        {
+            for (int i = 0; i < count; i++) Native.SendVirtualKey((ushort)Native.VK_LEFT);
+        }
+
+        /// <summary>v0.12: replace the last <paramref name="backspaces"/> characters with a
+        /// substitution template and move the caret back by <paramref name="cursorBack"/>.
+        /// The keyboard layout is intentionally NOT switched: a template is layout-agnostic.</summary>
+        public static void Substitute(int backspaces, string text, int cursorBack)
+        {
+            if (backspaces < 0) backspaces = 0;
+            SendBackspaces(backspaces);
+            SendUnicodeText(text);
+            if (cursorBack > 0) SendArrowLeft(cursorBack);
         }
 
         public static bool SwitchActiveLayout(string layout)

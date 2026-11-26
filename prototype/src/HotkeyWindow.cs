@@ -11,6 +11,8 @@ namespace KeyFlow
         public const int IdSelection = 2;
         /// <summary>v0.11: add the selection (or the last word) to userWords.</summary>
         public const int IdAddWord = 3;
+        /// <summary>v0.12: cycle the case of the selected text.</summary>
+        public const int IdCycleCase = 4;
         private const uint MOD_NOREPEAT = 0x4000;
 
         private readonly List<int> _registered = new List<int>();
@@ -57,6 +59,8 @@ namespace KeyFlow
             // v0.11: the add-word hotkey. Registering the same combination twice always
             // fails (Win32 error 1409), so a spec shared by two actions is registered once.
             TryRegister(IdAddWord, config.HotkeyAddWord, registeredSpecs);
+            // v0.12: cycle the case of the selection.
+            TryRegister(IdCycleCase, config.HotkeyCycleCase, registeredSpecs);
         }
 
         private void TryRegister(int id, string spec, List<string> registeredSpecs)

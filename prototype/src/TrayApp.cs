@@ -25,6 +25,7 @@ namespace KeyFlow
         private ToolStripMenuItem _itemConvertLastWord;
         private ToolStripMenuItem _itemConvertSelection;
         private ToolStripMenuItem _itemAddWord;
+        private ToolStripMenuItem _itemCycleCase;
         private ToolStripMenuItem _itemExceptions;
         private ToolStripMenuItem _itemGames;
         private ToolStripMenuItem _itemStatus;
@@ -100,12 +101,17 @@ namespace KeyFlow
             _itemConvertSelection.Click += delegate { DoConvertSelection(); };
             _itemAddWord = new ToolStripMenuItem("Add word to dictionary");
             _itemAddWord.Click += delegate { DoAddWordToDictionary(); };
+            _itemCycleCase = new ToolStripMenuItem("Cycle case of selection");
+            _itemCycleCase.Click += delegate { DoCycleSelectionCase(); };
 
             _itemExceptions = new ToolStripMenuItem("Exceptions (excluded applications)");
             _itemGames = new ToolStripMenuItem("Games (never auto-converted)");
 
             ToolStripMenuItem itemSettings = new ToolStripMenuItem("Settings...");
             itemSettings.Click += delegate { ShowSettings(); };
+            // v0.12: the substitution templates are edited in the Settings dialog.
+            ToolStripMenuItem itemSubstitutions = new ToolStripMenuItem("Substitutions... (edit triggers)");
+            itemSubstitutions.Click += delegate { ShowSettings(); };
             ToolStripMenuItem itemOpenLog = new ToolStripMenuItem("Open log file");
             itemOpenLog.Click += delegate { OpenPath(Logger.LogPath); };
             ToolStripMenuItem itemOpenConfig = new ToolStripMenuItem("Open config folder");
@@ -124,9 +130,11 @@ namespace KeyFlow
             _menu.Items.Add(_itemConvertLastWord);
             _menu.Items.Add(_itemConvertSelection);
             _menu.Items.Add(_itemAddWord);
+            _menu.Items.Add(_itemCycleCase);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_itemExceptions);
             _menu.Items.Add(_itemGames);
+            _menu.Items.Add(itemSubstitutions);
             _menu.Items.Add(itemSettings);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(itemOpenLog);
@@ -165,6 +173,9 @@ namespace KeyFlow
             // same "input is allowed in this mode" gate as the convert-selection hotkey.
             _itemAddWord.Enabled = hotkeysLive;
             _itemAddWord.Text = "Add word to dictionary (" + _config.HotkeyAddWord + ")";
+            // v0.12: cycle case uses Ctrl+C/Ctrl+V, so the same input gate applies.
+            _itemCycleCase.Enabled = hotkeysLive;
+            _itemCycleCase.Text = "Cycle case of selection (" + _config.HotkeyCycleCase + ")";
 
             _itemPause.Checked = _pipeline.ManualPaused;
             _itemPause.Text = _pipeline.ManualPaused ? "Resume KeyFlow (loads hook)" : "Pause KeyFlow (suspends hook)";
@@ -288,6 +299,7 @@ namespace KeyFlow
             if (id == HotkeyWindow.IdLastWord) DoConvertLastWord();
             else if (id == HotkeyWindow.IdSelection) DoConvertSelection();
             else if (id == HotkeyWindow.IdAddWord) DoAddWordToDictionary();
+            else if (id == HotkeyWindow.IdCycleCase) DoCycleSelectionCase();
         }
 
         private void DoConvertLastWord()
@@ -314,6 +326,28 @@ namespace KeyFlow
         {
             string converted = _pipeline.ConvertSelection();
             if (converted == null) Balloon("KeyFlow", "Convert selection failed or nothing was selected. See the log.");
+        }
+
+        /// <summary>v0.12: Ctrl+Shift+4 / tray: cycle the case of the selected text.</summary>
+        private void DoCycleSelectionCase()
+        {
+            if (!_config.Enabled)
+            {
+                Balloon("KeyFlow", "KeyFlow is disabled.");
+                return;
+            }
+            string changed = _pipeline.CycleSelectionCase(new ClipboardSelectionAccessor());
+            if (changed == null)
+            {
+                string reason = _config.Mode == AppConfig.ModeActive || _config.AllowHotkeysInMonitor
+                    ? "Could not cycle the case: nothing is selected, the selection has no letters, or the window is protected. See the log."
+                    : "Monitor mode does not send Ctrl+C/Ctrl+V. Enable 'Allow hotkeys in monitor mode' or switch to ACTIVE mode.";
+                Balloon("KeyFlow", reason);
+                return;
+            }
+            string preview = changed.Replace("\r", " ").Replace("\n", " ");
+            if (preview.Length > 60) preview = preview.Substring(0, 60) + "...";
+            Balloon("KeyFlow: selection case", "Now: " + preview);
         }
 
         /// <summary>v0.11: Ctrl+Shift+3 / tray: add the selection (or the last word) to userWords.</summary>
@@ -410,7 +444,8 @@ namespace KeyFlow
             ApplyEnabledState();
             RefreshMenu();
             Logger.Write("settings saved (userWords=" + _config.UserWords.Count
-                         + ", learnedWords=" + _config.LearnedWords.Count + ")");
+                         + ", learnedWords=" + _config.LearnedWords.Count
+                         + ", substitutions=" + _config.SubstitutionRules.Count + ")");
         }
 
         /// <summary>v0.11: a word was added to userWords; persist the config.</summary>

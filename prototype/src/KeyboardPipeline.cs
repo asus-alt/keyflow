@@ -32,6 +32,16 @@
 //   * Add word to dictionary (Ctrl+Shift+3 / tray item): the selection source is injected
 //     as a delegate, so --selftest never touches the real clipboard.
 //
+// v0.12: two more user-requested features.
+//   * Cycle case of the selection (Ctrl+Shift+4 / tray item): the selected text walks
+//     Lower -> Title -> Upper -> Lower.  The selection I/O goes through ISelectionAccessor
+//     (ClipboardSelectionAccessor in production, a fake in --selftest), so the tests never
+//     touch the real clipboard and the keyboard layout is never switched.
+//   * Substitutions (text expansion): on a terminator an enabled rule trigger matching the
+//     typed word replaces it with the template (multi-line and "|" cursor marker supported).
+//     Substitutions are checked BEFORE the stuck-Shift fix and the statistical layout
+//     decision: an explicit user template always wins over automatic heuristics.
+//
 // The key handling logic is isolated in HandleKeyDown()/HandleKeyUp() so --selftest can
 // drive it with synthetic key events: no hook is installed and no input is synthesized.
 using System;
@@ -108,6 +118,10 @@ namespace KeyFlow
         public long CaseFixes;
         /// <summary>Number of auto-conversions skipped because the text was toggled manually (v0.11).</summary>
         public long PinnedSkips;
+        /// <summary>Number of substitution templates applied on a terminator (v0.12).</summary>
+        public long SubstitutionsApplied;
+        /// <summary>Number of successful selection case cycles (v0.12).</summary>
+        public long CaseCycles;
 
         /// <summary>Raised with the learned word key; the tray app saves the config on it.</summary>
         public event Action<string> WordLearned;
@@ -669,6 +683,44 @@ namespace KeyFlow
                 }
             }
 
+            // ---- v0.12: substitutions (text expansion). An explicit user template is checked
+            // BEFORE the stuck-Shift fix and the statistical layout decision: if a rule matches,
+            // the template wins and the word is never layout-converted.  The trigger is matched
+            // against the RAW typed buffer, so the case fix cannot change what the user typed.
+            // Triggers are single words (the word buffer holds one word); the terminator
+            // keystroke itself is not consumed, so the trailing space/punctuation still lands. ----
+            if (_config.SubstitutionsEnabled && bufferText.Length > 0)
+            {
+                SubstitutionRule substituteRule = Substitutions.FindMatch(_config.SubstitutionRules, bufferText);
+                if (substituteRule != null)
+                {
+                    SubstitutionResult substitute = Substitutions.Apply(substituteRule, _config.SubstitutionMarker);
+                    string substituteProc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
+                    string substituteInfo = "app=" + (substituteProc == null ? "?" : substituteProc)
+                                          + " layout=" + layout + " typed=" + Quote(bufferText)
+                                          + " trigger=" + Quote(substituteRule.Trigger)
+                                          + " replacement=" + Quote(substitute.Text)
+                                          + " cursorBack=" + substitute.CursorBack;
+                    if (_config.Mode != AppConfig.ModeActive)
+                    {
+                        if (_config.LogDecisions)
+                            Logger.Write("monitor " + substituteInfo + " action=would-substitute");
+                        _segment.Record(hwnd, typed, layout, separator, Now(), lead, layout);
+                    }
+                    else
+                    {
+                        _corrector.Substitute(bufferText.Length, substitute.Text, substitute.CursorBack);
+                        SubstitutionsApplied++;
+                        // The template is not a layout-typed word: a double-Shift gesture must
+                        // not convert it back (the caret may even sit inside it after a marker).
+                        _segment.Invalidate();
+                        Logger.Write("active " + substituteInfo + " action=substitute backspaces=" + bufferText.Length);
+                    }
+                    // the punctuation/terminator keystroke is still typed by the application
+                    return false;
+                }
+            }
+
             Decision d = _detector.Decide(typed, layout);
             Decisions++;
             string proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
@@ -975,6 +1027,85 @@ namespace KeyFlow
             }
             _buffer.Reset();
             return converted;
+        }
+
+        // ------------------------------------------------------------------
+        //  v0.12: cycle the case of the selected text (Ctrl+Shift+4 / tray item)
+        // ------------------------------------------------------------------
+        /// <summary>v0.12: cycle the case of the focused application's selection
+        /// (Lower -> Title -> Upper -> Lower).  The selection I/O is injected
+        /// (ISelectionAccessor): the tray app passes ClipboardSelectionAccessor, --selftest
+        /// passes a fake, so the tests never touch the real clipboard or synthesize input.
+        /// Returns the new text, or null when nothing changed (no selection, no letters,
+        /// hotkeys not allowed in this mode, game/password window, or the write failed).</summary>
+        public string CycleSelectionCase(ISelectionAccessor accessor)
+        {
+            return CycleSelectionCase(accessor, Native.GetForegroundWindow(), null);
+        }
+
+        /// <summary>Test/script friendly overload with an explicit window/process.</summary>
+        internal string CycleSelectionCase(ISelectionAccessor accessor, IntPtr hwnd, string processOverride)
+        {
+            if (!HotkeysAllowed())
+            {
+                Logger.Write("cycle-case ignored: hotkeys are not allowed (mode=" + _config.Mode
+                             + ", allowHotkeysInMonitor=" + _config.AllowHotkeysInMonitor + ")");
+                return null;
+            }
+            if (accessor == null)
+            {
+                Logger.Write("cycle-case: no selection accessor");
+                return null;
+            }
+            if (hwnd == IntPtr.Zero)
+            {
+                Logger.Write("cycle-case: no focused window");
+                return null;
+            }
+            if (IsGameForeground(hwnd, processOverride))
+            {
+                Logger.Write("cycle-case ignored: game window");
+                return null;
+            }
+            // v0.9/v0.12: the same context gating as auto-conversion -- never touch a
+            // password field (and, with gating=full, a non-editable control).
+            if (IsContextBlocked(hwnd, "cycle-case"))
+            {
+                Logger.Write("cycle-case blocked: password field or non-editable control");
+                return null;
+            }
+            string error;
+            string selection = accessor.Read(out error);
+            if (selection == null)
+            {
+                Logger.Write("cycle-case: no selection (" + (error == null ? "empty selection" : error) + ")");
+                return null;
+            }
+            if (!CaseCycler.HasLetters(selection))
+            {
+                Logger.Write("cycle-case: the selection has no letters, nothing to change");
+                return null;
+            }
+            string next = CaseCycler.Next(selection);
+            if (string.Equals(next, selection, StringComparison.Ordinal))
+            {
+                Logger.Write("cycle-case: no case change for " + Quote(selection));
+                return null;
+            }
+            if (!accessor.Write(next, out error))
+            {
+                Logger.Write("cycle-case: could not replace the selection ("
+                             + (error == null ? "unknown error" : error) + ")");
+                return null;
+            }
+            _buffer.Reset();
+            _segment.Invalidate();
+            ClearPin();
+            CaseCycles++;
+            Logger.Write("cycle-case: " + Quote(selection) + " -> " + Quote(next)
+                         + " from=" + CaseCycler.StateName(CaseCycler.Detect(selection))
+                         + " to=" + CaseCycler.StateName(CaseCycler.Detect(next)));
+            return next;
         }
 
         // ------------------------------------------------------------------

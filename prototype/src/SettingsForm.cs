@@ -25,6 +25,10 @@ namespace KeyFlow
         private TextBox _txtHotkeyLast;
         private TextBox _txtHotkeySel;
         private TextBox _txtHotkeyAddWord;
+        private TextBox _txtHotkeyCycleCase;
+        private CheckBox _chkSubstitutions;
+        private TextBox _txtSubstitutions;
+        private TextBox _txtSubstMarker;
         private TextBox _txtExcluded;
         private CheckBox _chkDoubleShift;
         private NumericUpDown _numDoubleShiftWindow;
@@ -56,12 +60,12 @@ namespace KeyFlow
             MinimizeBox = false;
             ClientSize = new Size(572, 900);
             AutoScroll = true;
-            AutoScrollMinSize = new Size(566, 1210);
+            AutoScrollMinSize = new Size(566, 1450);
             Font = new Font("Segoe UI", 9f);
 
             int y = 8;
             Label title = new Label();
-            title.Text = "KeyFlow 0.11 - keyboard layout auto-switcher (prototype)";
+            title.Text = "KeyFlow 0.12 - keyboard layout auto-switcher (prototype)";
             title.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             title.SetBounds(12, y, 520, 22);
             Controls.Add(title);
@@ -107,7 +111,7 @@ namespace KeyFlow
             y += 168;
 
             // ---- Hotkeys ----
-            GroupBox g3 = NewGroup("Hotkeys (only work in active mode unless allowed below)", 12, y, 536, 130);
+            GroupBox g3 = NewGroup("Hotkeys (only work in active mode unless allowed below)", 12, y, 536, 156);
             Controls.Add(g3);
             _chkHotkeys = NewCheck(g3, "Register global hotkeys", 12, 22, _cfg.HotkeysEnabled, 300);
             _chkHotkeysMonitor = NewCheck(g3, "Allow hotkeys in monitor mode", 12, 44, _cfg.AllowHotkeysInMonitor, 300);
@@ -117,7 +121,9 @@ namespace KeyFlow
             _txtHotkeySel = NewText(g3, 445, 67, 80, _cfg.HotkeySelection);
             NewLabel(g3, "Add word to dictionary:", 12, 96, 160);
             _txtHotkeyAddWord = NewText(g3, 180, 93, 120, _cfg.HotkeyAddWord);
-            y += 138;
+            NewLabel(g3, "Cycle case of selection:", 320, 96, 150);
+            _txtHotkeyCycleCase = NewText(g3, 470, 93, 55, _cfg.HotkeyCycleCase);
+            y += 164;
 
             // ---- Exceptions ----
             GroupBox g4 = NewGroup("Exceptions: excluded process names, one per line (e.g. notepad.exe)", 12, y, 536, 94);
@@ -152,6 +158,21 @@ namespace KeyFlow
                 12, 176, _cfg.FixStuckShift, 510);
             UpdateLearnedLabel();
             y += 214;
+
+            // ---- Substitutions (v0.12) ----
+            GroupBox g8 = NewGroup("Substitutions: word -> template on a terminator (v0.12)", 12, y, 536, 196);
+            Controls.Add(g8);
+            _chkSubstitutions = NewCheck(g8, "Enable substitutions", 12, 22, _cfg.SubstitutionsEnabled, 300);
+            NewLabel(g8, "Caret marker:", 400, 24, 80);
+            _txtSubstMarker = NewText(g8, 485, 21, 30, _cfg.SubstitutionMarker);
+            NewLabel(g8, "Rules, one per line:  trigger = replacement   ('!'-prefix disables, \\n = new line, marker placed where the caret should go)", 12, 46, 512);
+            _txtSubstitutions = new TextBox();
+            _txtSubstitutions.Multiline = true;
+            _txtSubstitutions.ScrollBars = ScrollBars.Vertical;
+            _txtSubstitutions.SetBounds(12, 68, 512, 116);
+            _txtSubstitutions.Text = Substitutions.FormatLines(_cfg.SubstitutionRules);
+            g8.Controls.Add(_txtSubstitutions);
+            y += 204;
 
             // ---- Double Left Shift toggle + games (v0.3 / v0.2) ----
             GroupBox g5 = NewGroup("Double Left Shift layout toggle + games (anticheat-aware)", 12, y, 536, 168);
@@ -314,6 +335,12 @@ namespace KeyFlow
                     "KeyFlow", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+            if (!HotkeyWindow.ParseHotkey(_txtHotkeyCycleCase.Text, out mods, out vk))
+            {
+                MessageBox.Show(this, "Cannot parse the 'cycle case of selection' hotkey. Example: Ctrl+Shift+4",
+                    "KeyFlow", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
 
             _cfg.Enabled = _chkEnabled.Checked;
             _cfg.Mode = _cmbMode.SelectedIndex == 1 ? AppConfig.ModeActive : AppConfig.ModeMonitor;
@@ -330,6 +357,7 @@ namespace KeyFlow
             _cfg.HotkeyLastWord = _txtHotkeyLast.Text.Trim();
             _cfg.HotkeySelection = _txtHotkeySel.Text.Trim();
             _cfg.HotkeyAddWord = _txtHotkeyAddWord.Text.Trim();
+            _cfg.HotkeyCycleCase = _txtHotkeyCycleCase.Text.Trim();
             _cfg.ExcludedProcesses.Clear();
             string[] lines = _txtExcluded.Text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < lines.Length; i++)
@@ -360,6 +388,9 @@ namespace KeyFlow
             }
             _cfg.LearningEnabled = _chkLearning.Checked;
             _cfg.FixStuckShift = _chkFixStuckShift.Checked;
+            _cfg.SubstitutionsEnabled = _chkSubstitutions.Checked;
+            _cfg.SubstitutionMarker = _txtSubstMarker.Text.Trim();
+            _cfg.SubstitutionRules = Substitutions.ParseLines(_txtSubstitutions.Text);
             _cfg.UiaEnabled = _chkUia.Checked;
             _cfg.UiaGating = _cmbUiaGating.SelectedIndex == 1 ? AppConfig.UiaGatingFull
                 : (_cmbUiaGating.SelectedIndex == 2 ? AppConfig.UiaGatingOff : AppConfig.UiaGatingPassword);

@@ -194,7 +194,7 @@ namespace KeyFlow
 
         private static void PrintHelp()
         {
-            Console.WriteLine(ProductName + " 0.11 -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
+            Console.WriteLine(ProductName + " 0.12 -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
             Console.WriteLine();
             Console.WriteLine("Two binaries are built from the same sources:");
             Console.WriteLine("  KeyFlow.exe       GUI/tray app (winexe): NO console window; config.json mode");
@@ -224,13 +224,14 @@ namespace KeyFlow
             Console.WriteLine("  Ctrl+Shift+1   convert last segment (same as double Left Shift)");
             Console.WriteLine("  Ctrl+Shift+2   convert selection (clipboard)");
             Console.WriteLine("  Ctrl+Shift+3   add the selected word (or the last word) to the user dictionary");
+            Console.WriteLine("  Ctrl+Shift+4   cycle the case of the selection: Title -> UPPER -> lower");
             Console.WriteLine();
             Console.WriteLine("Elevated applications (Task Manager, admin consoles) need KeyFlow to run");
             Console.WriteLine("as administrator because of UIPI: use run-active-admin.cmd (UAC prompt once).");
             Console.WriteLine("Admin autostart without logon UAC: install-autostart-admin.cmd /");
             Console.WriteLine("uninstall-autostart-admin.cmd (Task Scheduler, /RL HIGHEST /SC ONLOGON).");
             Console.WriteLine();
-            Console.WriteLine("Feature summary (v0.11, GUI binary has no console output):");
+            Console.WriteLine("Feature summary (v0.12, GUI binary has no console output):");
             Console.WriteLine("  UI Automation context (v0.9): the polling timer publishes a cached snapshot of");
             Console.WriteLine("  the focused control; the keyboard hook NEVER calls UIA (a UIA call can block).");
             Console.WriteLine("  A password field is never buffered/converted (uiaGating=password, default);");
@@ -255,6 +256,15 @@ namespace KeyFlow
             Console.WriteLine("  Add word (v0.11): Ctrl+Shift+3 takes the selected text (Ctrl+C with the");
             Console.WriteLine("  clipboard restored) or the last completed word, stores it lower-case in");
             Console.WriteLine("  userWords and saves the config. Schema v9 adds fixStuckShift/hotkeyAddWord.");
+            Console.WriteLine("  Cycle case (v0.12): Ctrl+Shift+4 cycles the SELECTED text through");
+            Console.WriteLine("  Title -> UPPER -> lower (letters only; Ctrl+C/Ctrl+V with the clipboard");
+            Console.WriteLine("  restored; the keyboard layout is never switched).");
+            Console.WriteLine("  Substitutions (v0.12): enabled rules 'trigger = replacement' fire on a");
+            Console.WriteLine("  terminator and replace the typed word with a multi-line template; the");
+            Console.WriteLine("  '|' marker (configurable) places the caret and Left arrows move it back.");
+            Console.WriteLine("  An explicit template always wins over the stuck-Shift fix and the layout");
+            Console.WriteLine("  conversion. Schema v10 adds hotkeyCycleCase/substitutionsEnabled/");
+            Console.WriteLine("  substitutions[]/substitutionMarker.");
             Console.WriteLine("  User dictionary (v0.8): config userWords[] are never auto-converted (names,");
             Console.WriteLine("  brands, abbreviations; Settings -> User dictionary, one per line). If the CONVERTED");
             Console.WriteLine("  form is a user word and the typed one is not, the word IS converted.");

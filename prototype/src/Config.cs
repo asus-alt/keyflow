@@ -16,6 +16,11 @@
 // Schema version 9 (v0.11): fixStuckShift (normalize "SLovo" -> "Slovo" on a terminator)
 // and hotkeyAddWord ("Ctrl+Shift+3": add the selection / the last word to userWords).
 // The v8 -> v9 migration only adds defaults; all older settings are preserved.
+//
+// Schema version 10 (v0.12): hotkeyCycleCase ("Ctrl+Shift+4": cycle the case of the
+// selected text), substitutionsEnabled / substitutions[] / substitutionMarker (text
+// expansion templates, see Substitutions.cs).  The v9 -> v10 migration only adds
+// defaults; every older setting is preserved.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -28,7 +33,7 @@ namespace KeyFlow
     {
         public const string ModeMonitor = "monitor";
         public const string ModeActive = "active";
-        public const int SchemaVersion = 9;
+        public const int SchemaVersion = 10;
 
         // ---- v0.9: UI Automation context gating (see UiaContext.cs) ----
         /// <summary>uiaGating=password: only password fields are protected.</summary>
@@ -70,6 +75,16 @@ namespace KeyFlow
         public bool LearningEnabled = true;
         /// <summary>v0.11: normalize a "SLovo" (stuck Shift) typo to "Slovo" on a terminator.</summary>
         public bool FixStuckShift = true;
+
+        // ---- v0.12: selection case cycling + text-expansion substitutions ----
+        /// <summary>v0.12: cycle the case of the selected text (Ctrl+C / Ctrl+V, no layout change).</summary>
+        public string HotkeyCycleCase = "Ctrl+Shift+4";
+        /// <summary>v0.12: master switch for the substitution templates.</summary>
+        public bool SubstitutionsEnabled = true;
+        /// <summary>v0.12: trigger -> replacement rules (config key substitutions[]).</summary>
+        public List<SubstitutionRule> SubstitutionRules = new List<SubstitutionRule>();
+        /// <summary>v0.12: character that marks the caret position inside a replacement ("|").</summary>
+        public string SubstitutionMarker = Substitutions.DefaultMarker;
 
         // ---- v0.9: UI Automation context gating ----
         /// <summary>Master switch for the UI Automation context probe.</summary>
@@ -180,6 +195,7 @@ namespace KeyFlow
             HotkeyLastWord = other.HotkeyLastWord;
             HotkeySelection = other.HotkeySelection;
             HotkeyAddWord = other.HotkeyAddWord;
+            HotkeyCycleCase = other.HotkeyCycleCase;
             AllowHotkeysInMonitor = other.AllowHotkeysInMonitor;
             ExcludedProcesses = new List<string>(other.ExcludedProcesses);
             Autostart = other.Autostart;
@@ -201,6 +217,9 @@ namespace KeyFlow
             LearnedWords = new List<string>(other.LearnedWords);
             LearningEnabled = other.LearningEnabled;
             FixStuckShift = other.FixStuckShift;
+            SubstitutionsEnabled = other.SubstitutionsEnabled;
+            SubstitutionRules = CloneSubstitutionRules(other.SubstitutionRules);
+            SubstitutionMarker = other.SubstitutionMarker;
             UiaEnabled = other.UiaEnabled;
             UiaGating = other.UiaGating;
             UiaTimeoutMs = other.UiaTimeoutMs;
@@ -237,6 +256,18 @@ namespace KeyFlow
             if (HotkeySelection == null) HotkeySelection = "Ctrl+Shift+2";
             if (string.IsNullOrEmpty(HotkeyAddWord)) HotkeyAddWord = "Ctrl+Shift+3";
             HotkeyAddWord = HotkeyAddWord.Trim();
+            if (string.IsNullOrEmpty(HotkeyCycleCase)) HotkeyCycleCase = "Ctrl+Shift+4";
+            HotkeyCycleCase = HotkeyCycleCase.Trim();
+
+            // v0.12: substitution templates (normalized in place so the list instance is live)
+            if (SubstitutionRules == null) SubstitutionRules = new List<SubstitutionRule>();
+            List<SubstitutionRule> cleanRules = Substitutions.NormalizeRules(SubstitutionRules);
+            if (!SameSubstitutionRules(SubstitutionRules, cleanRules))
+            {
+                SubstitutionRules.Clear();
+                for (int i = 0; i < cleanRules.Count; i++) SubstitutionRules.Add(cleanRules[i]);
+            }
+            SubstitutionMarker = Substitutions.NormalizeMarker(SubstitutionMarker);
 
             // v0.3 settings
             if (DoubleShiftWindowMs < 100) DoubleShiftWindowMs = 100;
@@ -297,6 +328,32 @@ namespace KeyFlow
             input.Clear();
             for (int i = 0; i < clean.Count; i++) input.Add(clean[i]);
             return input;
+        }
+
+        /// <summary>Deep copy of the substitution rules (Clone()/CopyFrom()).</summary>
+        private static List<SubstitutionRule> CloneSubstitutionRules(List<SubstitutionRule> input)
+        {
+            List<SubstitutionRule> copy = new List<SubstitutionRule>();
+            if (input == null) return copy;
+            for (int i = 0; i < input.Count; i++)
+                if (input[i] != null) copy.Add(input[i].Clone());
+            return copy;
+        }
+
+        /// <summary>True when the two rule lists are structurally identical (used to keep the
+        /// live list instance when normalization changes nothing).</summary>
+        private static bool SameSubstitutionRules(List<SubstitutionRule> a, List<SubstitutionRule> b)
+        {
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                SubstitutionRule x = a[i], y = b[i];
+                if (x == null || y == null) return false;
+                if (!string.Equals(x.Trigger, y.Trigger, StringComparison.Ordinal)) return false;
+                if (!string.Equals(x.Replacement, y.Replacement, StringComparison.Ordinal)) return false;
+                if (x.Enabled != y.Enabled) return false;
+            }
+            return true;
         }
 
         private static List<string> CleanProcessList(List<string> input)
@@ -443,6 +500,21 @@ namespace KeyFlow
             d["learnedWords"] = learnedWords;
             d["learningEnabled"] = LearningEnabled;
             d["fixStuckShift"] = FixStuckShift;
+            d["hotkeyCycleCase"] = HotkeyCycleCase;
+            d["substitutionsEnabled"] = SubstitutionsEnabled;
+            d["substitutionMarker"] = SubstitutionMarker;
+            List<object> substitutionRules = new List<object>();
+            for (int i = 0; i < SubstitutionRules.Count; i++)
+            {
+                SubstitutionRule rule = SubstitutionRules[i];
+                if (rule == null) continue;
+                Dictionary<string, object> r = new Dictionary<string, object>(StringComparer.Ordinal);
+                r["trigger"] = rule.Trigger == null ? "" : rule.Trigger;
+                r["replacement"] = rule.Replacement == null ? "" : rule.Replacement;
+                r["enabled"] = rule.Enabled;
+                substitutionRules.Add(r);
+            }
+            d["substitutions"] = substitutionRules;
             d["uiaEnabled"] = UiaEnabled;
             d["uiaGating"] = UiaGating;
             d["uiaTimeoutMs"] = (long)UiaTimeoutMs;
@@ -534,6 +606,27 @@ namespace KeyFlow
             // keys (v8 and older) keep the safe defaults.
             c.FixStuckShift = Json.GetBool(d, "fixStuckShift", c.FixStuckShift);
 
+            // v10 keys (v0.12): case-cycle hotkey and substitution templates. Missing keys
+            // (v9 and older) keep the safe defaults.
+            c.HotkeyCycleCase = Json.GetString(d, "hotkeyCycleCase", c.HotkeyCycleCase);
+            c.SubstitutionsEnabled = Json.GetBool(d, "substitutionsEnabled", c.SubstitutionsEnabled);
+            c.SubstitutionMarker = Json.GetString(d, "substitutionMarker", c.SubstitutionMarker);
+            List<object> substitutionRules = Json.GetArray(d, "substitutions");
+            if (substitutionRules != null)
+            {
+                c.SubstitutionRules = new List<SubstitutionRule>();
+                for (int i = 0; i < substitutionRules.Count; i++)
+                {
+                    Dictionary<string, object> r = Json.AsObject(substitutionRules[i]);
+                    if (r == null) continue;
+                    SubstitutionRule rule = new SubstitutionRule();
+                    rule.Trigger = Json.GetString(r, "trigger", "");
+                    rule.Replacement = Json.GetString(r, "replacement", "");
+                    rule.Enabled = Json.GetBool(r, "enabled", true);
+                    c.SubstitutionRules.Add(rule);
+                }
+            }
+
             // v7 keys (v0.9): UI Automation context gating. Missing keys (v6 and older)
             // keep the defaults: probe enabled, password-only gating, 80 ms timeout.
             c.UiaEnabled = Json.GetBool(d, "uiaEnabled", c.UiaEnabled);
@@ -573,6 +666,11 @@ namespace KeyFlow
             // v8 -> v9 migration: only the two new keys are added with their defaults
             // (fixStuckShift=true, hotkeyAddWord="Ctrl+Shift+3"); every v8 setting is kept.
             // The defaults are already in place unless the JSON carried the keys.
+            //
+            // v9 -> v10 migration: only the v0.12 keys are added with their defaults
+            // (hotkeyCycleCase="Ctrl+Shift+4", substitutionsEnabled=true, empty substitutions,
+            // substitutionMarker="|"); every v9 setting is kept. Nothing to rewrite explicitly:
+            // the defaults are already in place unless the JSON carried the keys.
 
             bool wasOld = loadedVersion < SchemaVersion;
             c.Version = SchemaVersion;
