@@ -995,11 +995,22 @@ namespace KeyFlow
 
         /// <summary>v0.8: add the typed word to learnedWords so it is never auto-converted
         /// again; raises <see cref="WordLearned"/> so the tray app persists the config.</summary>
+        /// <summary>Words shorter than this are never auto-learned: 1-2 letter "words" are
+        /// almost always test noise (or a letter typed by accident) and learning them would
+        /// silently disable conversion for a common short token.</summary>
+        public const int MinLearnLength = 3;
+
         private void LearnWord(string sourceText)
         {
             if (!_config.LearningEnabled) return;
             string key = WordDictionary.Key(sourceText);
             if (key.Length == 0) return;
+            if (key.Length < MinLearnLength)
+            {
+                Logger.Write("learn skipped: '" + key + "' is shorter than " + MinLearnLength
+                             + " letters (add it to the user dictionary manually if needed)");
+                return;
+            }
             if (!_config.LearnWord(sourceText)) return;
             _detector.SyncFromConfig(_config);
             LearnedWords++;

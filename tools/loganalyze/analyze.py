@@ -14,7 +14,7 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+(.*)$")
 DEC_RE = re.compile(
@@ -137,6 +137,13 @@ def report(ev, path):
     w("")
     w("decisions: active-convert=%d  keep=%d  monitor-would-convert=%d" % (
         len(convs), len(keeps), len(would)))
+    if ev:
+        last_ts = max(x["t"] for x in ev)
+        week_from = last_ts - timedelta(days=7)
+        week_conv = sum(1 for x in convs if x["t"] >= week_from)
+        week_keep = sum(1 for x in keeps if x["t"] >= week_from)
+        week_tog = sum(1 for x in toggles if x["t"] >= week_from)
+        w("last 7 days: convert=%d  keep=%d  toggles=%d" % (week_conv, week_keep, week_tog))
 
     # ---- per application -------------------------------------------------
     w("")
@@ -245,18 +252,23 @@ def report(ev, path):
     if games:
         per_app = Counter(e["app"] for e in games)
         per_reason = Counter(e["reason"][:70] for e in games)
+        # recent window: the last 7 days of the log (old entries may describe a bug
+        # that has already been fixed, e.g. a process added to the whitelist since then)
+        last_ts = max(e["t"] for e in ev)
+        recent_from = last_ts - timedelta(days=7)
+        recent_games = [e for e in games if e["t"] >= recent_from]
+        recent_app = Counter(e["app"] for e in recent_games)
         for app, n in per_app.most_common(10):
-            w("%4d  %s" % (n, app))
+            w("%4d  %s   (за 7 дней: %d)" % (n, app, recent_app.get(app, 0)))
         w("")
         for r, n in per_reason.most_common(6):
             w("%4d  reason: %s" % (n, r))
         w("")
-        susp = per_app
-        suspicious = [(a, n) for a, n in susp.items()
-                      if n >= 3 and a.lower() not in ("cod.exe", "cod25-cod.exe", "sp26-cod.exe",
-                                                       "steam.exe", "steamwebhelper.exe")]
+        known_games = ("cod.exe", "cod25-cod.exe", "sp26-cod.exe", "steam.exe", "steamwebhelper.exe")
+        suspicious = [(a, n) for a, n in recent_app.items()
+                      if n >= 3 and a.lower() not in known_games]
         if suspicious:
-            w("ATTENTION: these applications were treated as games repeatedly.")
+            w("ATTENTION: in the LAST 7 DAYS these applications were treated as games repeatedly.")
             w("If you typed in them while KeyFlow stayed suspended, it is a false positive:")
             for a, n in suspicious:
                 w("  %s (%d times)" % (a, n))
@@ -277,6 +289,10 @@ def report(ev, path):
         for e in learned[-30:]:
             w("%s  %s" % (e["ts"], e["word"]))
         w("")
+        short = [e["word"] for e in learned if len(e["word"]) <= 3]
+        if short:
+            w("SUSPICIOUS (<= 3 letters, often test noise): " + ", ".join(sorted(set(short))))
+            w("Review in Settings -> User dictionary -> Clear learned words.")
         w("stored in config.json -> learnedWords; clear from Settings if wrong.")
     else:
         w("none")

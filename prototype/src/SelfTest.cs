@@ -830,6 +830,20 @@ namespace KeyFlow
                       "learning: a repeated gesture learns the word only once",
                       "retypes=" + recLearn.Retypes.Count + " learned=" + learnCfg.LearnedWords.Count);
 
+                // (f2) v0.12.1: 1-2 letter "words" are never auto-learned (test noise guard)
+                learnClock += 500;
+                FeedLetters(pipeLearn, "bs", "ru", fakeHwnd, null);
+                PressVk(pipeLearn, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+                CheckPlan(recLearn, 3, 2, "bs", "en", "learning guard: a 2-letter word was auto-converted");
+                learnClock += 500;
+                DoubleShiftTap(pipeLearn, fakeHwnd, null, learnClock);
+                Check(learnCfg.LearnedWords.Count == 1,
+                      "learning guard: a 2-letter word is not added to learnedWords",
+                      "learned=" + learnCfg.LearnedWords.Count);
+                string guardLog = File.Exists(dictLog) ? File.ReadAllText(dictLog, Encoding.UTF8) : "";
+                Check(guardLog.Contains("learn skipped"),
+                      "learning guard: the skip is explained in the log", "");
+
                 // (g) learning persists in config.json
                 string learnedPath = Path.Combine(dictTempDir, "config-learned.json");
                 learnCfg.Save(learnedPath);
