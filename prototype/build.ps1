@@ -1,7 +1,7 @@
 # build.ps1 -- compile KeyFlow with the .NET Framework 4.8 csc.exe and run the selftest.
 # No .NET SDK / MSBuild / NuGet is required.
 #
-# v0.12.1 produces TWO binaries from the same sources (0.12: selection case cycle
+# v0.13 produces TWO binaries from the same sources (0.12: selection case cycle
 # Ctrl+Shift+4, substitution templates with multi-line/cursor-marker support, config
 # schema v10; 0.11: dictionary word forms via Snowball/Porter stems, stuck-Shift case fix,
 # add-word hotkey, manual-toggle pin; 0.9: UI Automation context gating; 0.8: user word
@@ -37,6 +37,16 @@ $uiaTypes = 'C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationTypes\v4.0_4
 if (-not (Test-Path $uiaClient)) { throw "UIAutomationClient.dll not found at $uiaClient" }
 if (-not (Test-Path $uiaTypes)) { throw "UIAutomationTypes.dll not found at $uiaTypes" }
 
+# v0.13: the logo is linked twice -- as the executable icon (Explorer/taskbar/Alt-Tab)
+# and as a manifest resource so the tray can use the multi-size artwork.
+$iconFile = Join-Path $root 'assets\keyflow.ico'
+$iconArgs = @()
+if (Test-Path $iconFile) {
+    $iconArgs = @("/win32icon:$iconFile", "/resource:$iconFile,keyflow.ico")
+} else {
+    Write-Host "WARNING: assets\keyflow.ico not found - building without the custom icon"
+}
+
 $commonArgs = @(
     '/nologo',
     '/langversion:5',
@@ -49,7 +59,7 @@ $commonArgs = @(
     '/r:System.Drawing.dll',
     "/r:$uiaClient",
     "/r:$uiaTypes"
-) + $sources
+) + $iconArgs + $sources
 
 function Build-One {
     param([string]$Target, [string]$OutFile)

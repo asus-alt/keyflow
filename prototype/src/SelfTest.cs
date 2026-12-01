@@ -667,10 +667,10 @@ namespace KeyFlow
                         for (int ci = 0; ci < form.Controls.Count; ci++)
                         {
                             Label lbl = form.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.12")) titleOk = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.13")) titleOk = true;
                         }
                         Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
-                              "settings dialog exposes userWords/learnedWords and the 0.12 title", form.Text);
+                              "settings dialog exposes userWords/learnedWords and the 0.13 title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -1010,9 +1010,9 @@ namespace KeyFlow
                         for (int ci = 0; ci < form2.Controls.Count; ci++)
                         {
                             Label lbl = form2.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.12")) title2Ok = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.13")) title2Ok = true;
                         }
-                        Check(title2Ok, "settings dialog: version title is 0.12", form2.Text);
+                        Check(title2Ok, "settings dialog: version title is 0.13", form2.Text);
                         System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                         System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",

@@ -58,22 +58,8 @@ namespace KeyFlow
         // ------------------------------------------------------------------
         private Icon MakeIcon()
         {
-            Bitmap bmp = new Bitmap(16, 16);
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                using (Brush bg = new SolidBrush(Color.FromArgb(255, 46, 84, 160)))
-                    g.FillRectangle(bg, 0, 0, 16, 16);
-                using (Brush fg = new SolidBrush(Color.White))
-                {
-                    using (Font f = new Font("Segoe UI", 7.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    {
-                        g.DrawString("KF", f, fg, -0.5f, 2.5f);
-                    }
-                }
-            }
-            return Icon.FromHandle(bmp.GetHicon());
+            // v0.13: the real logo embedded into the executable (assets/keyflow.ico)
+            return AppIcons.Load(SystemInformation.SmallIconSize);
         }
 
         private void BuildTray()
