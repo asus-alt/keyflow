@@ -110,6 +110,20 @@ def parse(path):
     return ev
 
 
+def read_current_config(log_path):
+    """The live config.json next to the log, so the report can say what is stored NOW
+    (the log only shows history, e.g. words learned long ago and already cleared)."""
+    cfg_path = os.path.join(os.path.dirname(log_path) or ".", "config.json")
+    if not os.path.exists(cfg_path):
+        return None
+    try:
+        import json
+        with open(cfg_path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
 def report(ev, path):
     out = []
     w = out.append
@@ -289,11 +303,22 @@ def report(ev, path):
         for e in learned[-30:]:
             w("%s  %s" % (e["ts"], e["word"]))
         w("")
-        short = [e["word"] for e in learned if len(e["word"]) <= 3]
-        if short:
-            w("SUSPICIOUS (<= 3 letters, often test noise): " + ", ".join(sorted(set(short))))
-            w("Review in Settings -> User dictionary -> Clear learned words.")
-        w("stored in config.json -> learnedWords; clear from Settings if wrong.")
+        w("(history from the log; the list below may already be cleared in the config)")
+    cfg = read_current_config(path)
+    if cfg is not None:
+        uw = cfg.get("userWords") or []
+        lw = cfg.get("learnedWords") or []
+        subs = cfg.get("substitutions") or []
+        w("")
+        w("current config: userWords=%d  learnedWords=%d  substitutions=%d  schema=v%s"
+          % (len(uw), len(lw), len(subs), cfg.get("version", "?")))
+        if lw:
+            short_now = [str(x) for x in lw if len(str(x)) <= 3]
+            if short_now:
+                w("SUSPICIOUS current learned words (<= 3 letters): " + ", ".join(sorted(short_now)))
+                w("Review in Settings -> User dictionary -> Clear learned words.")
+        else:
+            w("learnedWords is empty - nothing to clean")
     else:
         w("none")
 
@@ -309,6 +334,19 @@ def report(ev, path):
         inst, uns, susp, sum(1 for e in ev if e["kind"] == "resume")))
     if susp > 50:
         w("NOTE: the hook was suspended for games %d times; see section 7." % susp)
+
+    # ---- errors / warnings ------------------------------------------------
+    w("")
+    w("-" * 78)
+    w("10. Errors and warnings in the log")
+    w("-" * 78)
+    errs = [e for e in ev if "ERROR" in e["msg"].upper() or "WARN" in e["msg"].upper()]
+    if errs:
+        w("count: %d (last %d shown)" % (len(errs), min(10, len(errs))))
+        for e in errs[-10:]:
+            w("%s  %s" % (e["ts"], e["msg"][:150]))
+    else:
+        w("none - the log contains no ERROR/WARN lines")
 
     return "\n".join(out)
 
