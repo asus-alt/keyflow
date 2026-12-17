@@ -100,6 +100,12 @@ namespace KeyFlow
         private IntPtr _pinnedHwnd;
         private long _pinnedMs;
 
+        // ---- v0.14: domain suffix context: a word that starts right after a word-ending dot ----
+        private long _dotPendingMs;   // time of the last word-ending '.' (0 = none)
+        private bool _wordAfterDot;   // the current buffer was started right after that dot
+        /// <summary>v0.14: how many times the domain-suffix rule overrode the detector.</summary>
+        public long DomainContextHits;
+
         /// <summary>v0.8: window in which undoing an auto-correction teaches the word.</summary>
         public const long LearnWindowMs = 10000;
 
@@ -474,6 +480,7 @@ namespace KeyFlow
                 _doubleShift.Reset();
                 _pendingToggle = false;
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
 
@@ -493,6 +500,7 @@ namespace KeyFlow
                 _buffer.Reset();
                 _segment.Invalidate();
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
             if (vk == Native.VK_ESCAPE || IsNavigationKey(vk))
@@ -500,6 +508,7 @@ namespace KeyFlow
                 _buffer.Reset();
                 _segment.Invalidate();
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
             if (vk == Native.VK_BACK)
@@ -507,6 +516,7 @@ namespace KeyFlow
                 _buffer.Backspace();
                 _segment.Invalidate();
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
 
@@ -514,24 +524,32 @@ namespace KeyFlow
             {
                 _buffer.Reset();
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
             if (hwnd == IntPtr.Zero || layout == LayoutMap.Unknown)
             {
+                if (!_buffer.IsEmpty || _pinnedValid)
+                    Logger.Write("state reset: no foreground window or unknown layout (hwnd="
+                                 + hwnd.ToInt64().ToString("X") + " layout=" + layout + " vk=" + vk
+                                 + " buffer=" + Quote(_buffer.Text) + " pin=" + _pinnedValid + ")");
                 _buffer.Reset();
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
             if (IsGameForeground(hwnd, processOverride))
             {
                 _buffer.Reset();
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
             if (IsSelfOrExcluded(hwnd, processOverride))
             {
                 _buffer.Reset();
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
 
@@ -541,8 +559,10 @@ namespace KeyFlow
                 {
                     string separator = vk == Native.VK_SPACE ? " " : (vk == Native.VK_RETURN ? "\r" : "\t");
                     EvaluateAndMaybeCorrect(layout, '\0', false, hwnd, processOverride, separator);
+                    _dotPendingMs = 0;
                 }
                 else ClearPin(); // any other terminator also drops the manual-toggle pin
+                _dotPendingMs = 0; // a space/Enter ends the "after the dot" domain context too
                 _buffer.Reset();
                 return false;
             }
@@ -552,6 +572,7 @@ namespace KeyFlow
             {
                 _buffer.Reset(); // unmodelled key (F-key, numpad, IME, ...)
                 ClearPin();
+                ClearDotContext();
                 return false;
             }
             if (char.IsLetter(ch) || char.IsDigit(ch))
@@ -560,6 +581,9 @@ namespace KeyFlow
                 {
                     // a brand-new word: the previous manual toggle is no longer "the word"
                     ClearPin();
+                    _wordAfterDot = _dotPendingMs != 0 && nowMs - _dotPendingMs >= 0
+                                    && nowMs - _dotPendingMs <= DomainContextMs;
+                    _dotPendingMs = 0;
                     _buffer.StartedMs = nowMs;
                 }
                 _buffer.Append(ch, layout);
@@ -575,9 +599,13 @@ namespace KeyFlow
                 {
                     bool suppressed = EvaluateAndMaybeCorrect(layout, ch, true, hwnd, processOverride, "");
                     _buffer.Reset();
+                    if (ch == '.') _dotPendingMs = nowMs; else _dotPendingMs = 0;
+                    _wordAfterDot = false;
                     return suppressed;
                 }
                 _buffer.Reset();
+                _dotPendingMs = (ch == '.') ? nowMs : 0;
+                _wordAfterDot = false;
                 return false;
             }
             // Empty buffer: the punctuation starts a run. Remember it (and any punctuation
@@ -598,6 +626,8 @@ namespace KeyFlow
                 leadLayout = prevLead.Layout;
             }
             _segment.Record(hwnd, leadText, leadLayout, "", leadNow);
+            _dotPendingMs = 0;
+            _wordAfterDot = false;
             return false;
         }
 
@@ -610,6 +640,18 @@ namespace KeyFlow
                 _pendingToggle = false;
                 ToggleLastSegment(_pendingToggleHwnd, _pendingToggleProcess);
             }
+        }
+
+        /// <summary>v0.14: how long after a word-ending dot the next token still counts as a
+        /// domain suffix ("reg." + "ru" typed within this window).</summary>
+        public const long DomainContextMs = 3000;
+
+        /// <summary>v0.14: the dot context is only valid for the word typed immediately after
+        /// the dot; every separator, navigation key, click or focus change clears it.</summary>
+        private void ClearDotContext()
+        {
+            _dotPendingMs = 0;
+            _wordAfterDot = false;
         }
 
         /// <summary>Evaluate the buffered word on a terminator, apply a confident correction in
@@ -721,7 +763,48 @@ namespace KeyFlow
                 }
             }
 
-            Decision d = _detector.Decide(typed, layout);
+            // ---- v0.14: domain suffix after a dot ("reg.ru" must stay "reg.ru", not "reg.\u043a\u0433").
+            // The word before the dot was evaluated together with it ("reg."), so the last segment
+            // ends with '.' and has no separator; the current word started right after it.
+            // If the token (without trailing punctuation / case fix) is already a TLD -> keep;
+            // if the OTHER layout gives a TLD (typing r-u in the RU layout gives "\u043a\u0433") -> convert. ----
+            Decision d = null;
+            string domainText = _buffer.Text;
+            bool afterDot = _wordAfterDot;
+            _wordAfterDot = false;
+            if (afterDot && DomainSuffix.LooksLikeSuffix(domainText))
+            {
+                string domainLower = domainText.ToLowerInvariant();
+                string domainOther = LayoutMap.Other(layout);
+                string domainConverted = LayoutMap.Convert(domainText, layout, domainOther);
+                if (DomainSuffix.IsTld(domainLower))
+                {
+                    d = new Decision();
+                    d.Convert = false;
+                    d.Typed = typed;
+                    d.Converted = domainConverted;
+                    d.Layout = layout;
+                    d.TargetLayout = domainOther;
+                    d.Diff = 0;
+                    d.Letters = LayoutMap.LetterCount(typed, layout);
+                    d.Reason = "domain-tld";
+                }
+                else if (!string.Equals(domainConverted, domainText, StringComparison.Ordinal)
+                         && DomainSuffix.IsTld(domainConverted.ToLowerInvariant()))
+                {
+                    d = new Decision();
+                    d.Convert = true;
+                    d.Typed = typed;
+                    d.Converted = domainConverted;
+                    d.Layout = layout;
+                    d.TargetLayout = domainOther;
+                    d.Diff = 0;
+                    d.Letters = LayoutMap.LetterCount(typed, layout);
+                    d.Reason = "domain-tld-convert";
+                }
+            }
+            if (d == null) d = _detector.Decide(typed, layout);
+            else DomainContextHits++;
             Decisions++;
             string proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
             string caseInfo = caseFixed == null ? ""
@@ -842,6 +925,7 @@ namespace KeyFlow
 
         internal bool ToggleLastSegment(IntPtr hwnd, string processOverride)
         {
+            ClearDotContext();
             if (!_config.Enabled || !_config.DoubleShiftConvertEnabled)
             {
                 Logger.Write("double-shift ignored: feature disabled");
@@ -1347,6 +1431,10 @@ namespace KeyFlow
         /// <summary>Context changed (focus): the remembered segment is no longer convertible.</summary>
         internal void NotifyFocusChanged()
         {
+            ClearDotContext();
+            if (!_buffer.IsEmpty || _pinnedValid)
+                Logger.Write("state reset: focus changed (buffer=" + Quote(_buffer.Text)
+                             + " pin=" + _pinnedValid + ")");
             _processNames.Clear();
             _buffer.Reset();
             _segment.Invalidate();
@@ -1358,6 +1446,10 @@ namespace KeyFlow
         /// <summary>Mouse click may have moved the caret: invalidate the remembered segment.</summary>
         internal void NotifyMouseClick()
         {
+            ClearDotContext();
+            if (!_buffer.IsEmpty || _pinnedValid)
+                Logger.Write("state reset: mouse click (buffer=" + Quote(_buffer.Text)
+                             + " pin=" + _pinnedValid + ")");
             _buffer.Reset();
             _segment.Invalidate();
             _pendingToggle = false;

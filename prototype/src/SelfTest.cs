@@ -667,10 +667,10 @@ namespace KeyFlow
                         for (int ci = 0; ci < form.Controls.Count; ci++)
                         {
                             Label lbl = form.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.13")) titleOk = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.14")) titleOk = true;
                         }
                         Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
-                              "settings dialog exposes userWords/learnedWords and the 0.13 title", form.Text);
+                              "settings dialog exposes userWords/learnedWords and the 0.14 title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -1010,9 +1010,9 @@ namespace KeyFlow
                         for (int ci = 0; ci < form2.Controls.Count; ci++)
                         {
                             Label lbl = form2.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.13")) title2Ok = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.14")) title2Ok = true;
                         }
-                        Check(title2Ok, "settings dialog: version title is 0.13", form2.Text);
+                        Check(title2Ok, "settings dialog: version title is 0.14", form2.Text);
                         System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                         System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",
@@ -1998,6 +1998,75 @@ namespace KeyFlow
                 Logger.Init(null, true);
                 try { if (Directory.Exists(pinTempDir)) Directory.Delete(pinTempDir, true); } catch { }
             }
+
+            // ---- v0.14: domain suffix after a dot ("reg.ru" stays "reg.ru") ----
+            Console.WriteLine();
+            Console.WriteLine("[domain] domain suffix context after a dot (v0.14)");
+            Mark("domain suffix");
+            long domClock = 9300000;
+            AppConfig domCfg = new AppConfig();
+            domCfg.Enabled = true;
+            domCfg.Mode = AppConfig.ModeActive;
+            domCfg.LogDecisions = false;
+            domCfg.LearningEnabled = false;
+            Detector domDet = new Detector(models, DetectorOptions.FromConfig(domCfg));
+            RecordingCorrector recDom = new RecordingCorrector();
+            KeyboardPipeline pipeDom = new KeyboardPipeline(domCfg, domDet, recDom,
+                delegate { return domClock; }, new GameDetector(domCfg, new FakeWindowProbe()));
+
+            // (a) "reg.ru" typed in the EN layout: the "ru" after the dot is a TLD -> kept
+            FeedLetters(pipeDom, "reg", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "en", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "ru", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(recDom.Retypes.Count == 0,
+                  "domain: \"reg.ru\" in EN is kept (not turned into reg.\u043a\u0433)",
+                  "retypes=" + recDom.Retypes.Count);
+
+            // (b) the same address typed in the RU layout (physical r-u = "\u043a\u0433") -> converted to "ru"
+            domClock += 2000;
+            FeedLetters(pipeDom, "reg", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "en", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "ru", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            CheckPlan(recDom, 0, 2, "ru", "en",
+                      "domain: \"reg.\u043a\u0433\" typed in RU is converted to \"reg.ru\"");
+
+            // (c) the Cyrillic TLD \u0440\u0444: \"\u0434\u043e\u043c\u0435\u043d.\u0440\u0444\" stays as typed
+            domClock += 2000;
+            FeedLetters(pipeDom, "ljvty", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "ru", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "ha", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            Check(recDom.Retypes.Count == 1,
+                  "domain: \"\u0434\u043e\u043c\u0435\u043d.\u0440\u0444\" is kept as typed",
+                  "retypes=" + recDom.Retypes.Count);
+
+            // (d) after \"reg. \" (dot then space) the context is gone: \"ru\" -> \"\u043a\u0433\" as before
+            domClock += 2000;
+            FeedLetters(pipeDom, "reg", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "ru", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            CheckPlan(recDom, 1, 2, "\u043a\u0433", "ru",
+                      "domain: after a space the dot context is gone (ru -> \u043a\u0433 as before)");
+
+            // (e) a non-TLD token after the dot is still decided by the detector (ghbdtn -> \u043f\u0440\u0438\u0432\u0435\u0442)
+            domClock += 2000;
+            FeedLetters(pipeDom, "reg", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "en", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            CheckPlan(recDom, 2, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru",
+                      "domain: a non-TLD token after the dot is still converted by the detector");
+            Check(pipeDom.DomainContextHits == 2,
+                  "domain: the rule fired exactly for the two TLD cases", "hits=" + pipeDom.DomainContextHits);
 
             // ---- [12/18] stuck Shift normalization (v0.11) ----
             Console.WriteLine();
