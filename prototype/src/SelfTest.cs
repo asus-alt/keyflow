@@ -164,6 +164,14 @@ namespace KeyFlow
         }
     }
 
+    /// <summary>v0.15: fake probe that records whether the pipeline disposed it (UIA thread).</summary>
+    internal sealed class DisposableFakeContextProbe : IContextProbe, IDisposable
+    {
+        public bool Disposed;
+        public ContextInfo Get(IntPtr hwnd) { return ContextInfo.Unavailable("disposable fake"); }
+        public void Dispose() { Disposed = true; }
+    }
+
     /// <summary>Test double for ISelectionAccessor (v0.12): no clipboard, no input; records
     /// what the pipeline read and wrote so the case-cycle action can be asserted.</summary>
     internal sealed class FakeSelectionAccessor : ISelectionAccessor
@@ -229,6 +237,9 @@ namespace KeyFlow
             _failures = 0;
             _groupNames.Clear();
             _groupStarts.Clear();
+            // v0.15: Other(layout) now consults the installed layouts; pin the classic
+            // EN+RU pair so the whole selftest is deterministic on any machine.
+            LayoutMap.SetInstalledLayoutsForTest(new string[] { LayoutMap.En, LayoutMap.Ru });
 
             ModelSet models;
             try
@@ -381,6 +392,7 @@ namespace KeyFlow
                 c.ExcludedProcesses.Add("cmd.exe");
                 c.Autostart = true;
                 c.LogDecisions = false;
+                c.RedactText = false;
                 c.MaxAutoRetypeLength = 33;
                 c.EvaluateOnPunctuation = false;
                 c.Silent = true;
@@ -421,6 +433,7 @@ namespace KeyFlow
                 Check(l.ExcludedProcesses.Count == 2 && l.ExcludedProcesses[0] == "notepad.exe", "config.exclusions roundtrip", "");
                 Check(l.Autostart == c.Autostart, "config.autostart roundtrip", "");
                 Check(l.LogDecisions == c.LogDecisions, "config.logDecisions roundtrip", "");
+                Check(l.RedactText == c.RedactText && !l.RedactText, "config.redactText roundtrip (schema v11)", "");
                 Check(l.MaxAutoRetypeLength == c.MaxAutoRetypeLength, "config.maxAutoRetypeLength roundtrip", "");
                 Check(l.EvaluateOnPunctuation == c.EvaluateOnPunctuation, "config.evaluateOnPunctuation roundtrip", "");
                 Check(l.Silent == c.Silent, "config.silent roundtrip", "");
@@ -667,10 +680,10 @@ namespace KeyFlow
                         for (int ci = 0; ci < form.Controls.Count; ci++)
                         {
                             Label lbl = form.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.14")) titleOk = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains(AppInfo.Version)) titleOk = true;
                         }
                         Check(form.Result.UserWords.Count == 1 && form.Result.LearnedWords.Count == 1 && titleOk,
-                              "settings dialog exposes userWords/learnedWords and the 0.14 title", form.Text);
+                              "settings dialog exposes userWords/learnedWords and the current AppInfo.Version title", form.Text);
                     }
                 }
                 catch (Exception ex)
@@ -818,6 +831,7 @@ namespace KeyFlow
                       "learning: WordLearned is raised so the tray app persists the config", "events=" + learnedEvents.Count);
                 Check(learnDet.Decide("ghbdtn", "en").Reason == "user-word",
                       "learning: the detector blocks the word immediately", "");
+                Logger.Flush(); // v0.15: the log is written by a background thread
                 string learnLog = File.Exists(dictLog) ? File.ReadAllText(dictLog, Encoding.UTF8) : "";
                 Check(learnLog.Contains("learned: 'ghbdtn' will not be auto-converted again"),
                       "learning: the log line 'learned: ...' is written", "");
@@ -840,6 +854,7 @@ namespace KeyFlow
                 Check(learnCfg.LearnedWords.Count == 1,
                       "learning guard: a 2-letter word is not added to learnedWords",
                       "learned=" + learnCfg.LearnedWords.Count);
+                Logger.Flush(); // v0.15: the log is written by a background thread
                 string guardLog = File.Exists(dictLog) ? File.ReadAllText(dictLog, Encoding.UTF8) : "";
                 Check(guardLog.Contains("learn skipped"),
                       "learning guard: the skip is explained in the log", "");
@@ -1010,9 +1025,9 @@ namespace KeyFlow
                         for (int ci = 0; ci < form2.Controls.Count; ci++)
                         {
                             Label lbl = form2.Controls[ci] as Label;
-                            if (lbl != null && lbl.Text != null && lbl.Text.Contains("0.14")) title2Ok = true;
+                            if (lbl != null && lbl.Text != null && lbl.Text.Contains(AppInfo.Version)) title2Ok = true;
                         }
-                        Check(title2Ok, "settings dialog: version title is 0.14", form2.Text);
+                        Check(title2Ok, "settings dialog: version title matches AppInfo.Version", form2.Text);
                         System.Reflection.FieldInfo fiWords = typeof(SettingsForm).GetField("_txtUserWords",
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                         System.Reflection.FieldInfo fiLearn = typeof(SettingsForm).GetField("_chkLearning",
@@ -1988,6 +2003,7 @@ namespace KeyFlow
                       "pinned segment: Enter after the segment toggle re-converts nothing", "retypes=" + recPinSeg.Retypes.Count);
                 Check(!pipePinSeg.PinActive, "pinned segment: Enter consumes the pin", "");
 
+                Logger.Flush(); // v0.15: the log is written by a background thread
                 string pinLogText = File.Exists(pinLog) ? File.ReadAllText(pinLog, Encoding.UTF8) : "";
                 Check(pinLogText.Contains("pinned-by-user"), "pinned: the log mentions pinned-by-user", "");
                 Check(pinLogText.Contains("auto-conversion skipped: the word was toggled manually"),
@@ -2067,6 +2083,65 @@ namespace KeyFlow
                       "domain: a non-TLD token after the dot is still converted by the detector");
             Check(pipeDom.DomainContextHits == 2,
                   "domain: the rule fired exactly for the two TLD cases", "hits=" + pipeDom.DomainContextHits);
+
+
+            // ---- v0.15: real ccTLD list + Latin-word-before-dot gate ----------------
+            Check(!DomainSuffix.IsTld("jy") && !DomainSuffix.IsTld("lf") && !DomainSuffix.IsTld("vs"),
+                  "domain: junk pairs from RU words after a dot are not TLDs (jy, lf, vs)", "");
+            Check(DomainSuffix.IsTld("ru") && DomainSuffix.IsTld("yt") && DomainSuffix.IsTld("su")
+                  && DomainSuffix.IsTld("uk") && DomainSuffix.IsTld("com") && DomainSuffix.IsTld("\u0440\u0444"),
+                  "domain: real ccTLDs and generic TLDs are still recognised", "");
+            Check(DomainSuffix.CcTldCount == 248, "domain: the ccTLD list holds all 248 two-letter IANA TLDs",
+                  "count=" + DomainSuffix.CcTldCount);
+            Check(DomainSuffix.IsLatinHostLabel("reg") && DomainSuffix.IsLatinHostLabel("my-site.ru")
+                  && !DomainSuffix.IsLatinHostLabel("\u043f\u0440\u0438\u0432\u0435\u0442") && !DomainSuffix.IsLatinHostLabel("re g"),
+                  "domain: host-label test accepts Latin labels only", "");
+
+            // (f) "\u043a\u043e\u043d\u0435\u0446.\u043e\u043d" typed in RU (physical rjytw.jy): .jy does not exist -> detector keeps the word
+            domClock += 2000;
+            int domCountBefore = recDom.Retypes.Count;
+            FeedLetters(pipeDom, "rjytw", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "ru", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "jy", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            Check(recDom.Retypes.Count == domCountBefore,
+                  "domain: \"\u043a\u043e\u043d\u0435\u0446.\u043e\u043d\" typed in RU stays a Russian word (no .jy garbage)",
+                  "retypes=" + recDom.Retypes.Count + " last=" + (recDom.Retypes.Count > 0 ? recDom.Retypes[recDom.Retypes.Count - 1] : ""));
+
+            // (g) "\u0434\u0430.\u043d\u0435" typed in RU (physical lf.yt): .yt IS a real ccTLD, but the word before the dot is not Latin
+            domClock += 2000;
+            int domCountBefore2 = recDom.Retypes.Count;
+            FeedLetters(pipeDom, "lf", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "ru", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "yt", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            bool madeYt = false;
+            for (int ri = domCountBefore2; ri < recDom.Retypes.Count; ri++) if (recDom.Retypes[ri].Contains("|yt|") || recDom.Retypes[ri].EndsWith("|yt")) madeYt = true;
+            Check(!madeYt, "domain: \"\u0434\u0430.\u043d\u0435\" in RU is not converted into \"\u0434\u0430.yt\" (Latin word before the dot is required)",
+                  "retypes=" + recDom.Retypes.Count + (recDom.Retypes.Count > domCountBefore2 ? " last=" + recDom.Retypes[recDom.Retypes.Count - 1] : ""));
+
+            // (h) "\u043e\u043a.\u043c\u044b" (physical jr.vs): neither .jr nor .vs exist -> untouched
+            domClock += 2000;
+            int domCountBefore3 = recDom.Retypes.Count;
+            FeedLetters(pipeDom, "jr", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "ru", fakeHwnd, null);
+            domClock += 200;
+            FeedLetters(pipeDom, "vs", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            Check(recDom.Retypes.Count == domCountBefore3, "domain: \"\u043e\u043a.\u043c\u044b\" typed in RU stays untouched",
+                  "retypes=" + recDom.Retypes.Count);
+
+            // (i) a genuine Latin address typed in RU is still converted: reg.<\u043a\u0433> -> reg.ru after the new gate
+            domClock += 2000;
+            int domCountBefore4 = recDom.Retypes.Count;
+            FeedLetters(pipeDom, "reg", "en", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_OEM_PERIOD, false, "en", fakeHwnd, null);
+            domClock += 200;
+            FeedChars(pipeDom, "\u043a\u0433", "ru", fakeHwnd, null);
+            PressVk(pipeDom, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            CheckPlan(recDom, domCountBefore4, 2, "ru", "en", "domain: Latin word + RU-typed \"\u043a\u0433\" still becomes \"ru\" with the v0.15 gate");
 
             // ---- [12/18] stuck Shift normalization (v0.11) ----
             Console.WriteLine();
@@ -2505,7 +2580,7 @@ namespace KeyFlow
                       "uia: default gating is password-only", uiaDefaults.UiaGating);
                 Check(uiaDefaults.UiaTimeoutMs == AppConfig.DefaultUiaTimeoutMs,
                       "uia: default timeout is 80 ms", "got " + uiaDefaults.UiaTimeoutMs);
-                Check(AppConfig.SchemaVersion == 10, "uia: config schema version is 10 (v0.12)", "got " + AppConfig.SchemaVersion);
+                Check(AppConfig.SchemaVersion == 11, "uia: config schema version is 11 (v0.15)", "got " + AppConfig.SchemaVersion);
                 IContextProbe defaultProbe = UiaContext.CreateDefaultProbe(new AppConfig());
                 Check(defaultProbe is CachedContextProbe, "uia: the production probe is cached",
                       defaultProbe == null ? "(null)" : defaultProbe.GetType().Name);
@@ -2725,6 +2800,7 @@ namespace KeyFlow
                 Check(!pipeDisabled.RefreshContextSnapshot(editHwnd, rateClock) && ctxDisabledPipe.Calls == 0,
                       "uia: a disabled pipeline never asks the probe", "calls=" + ctxDisabledPipe.Calls);
 
+                Logger.Flush(); // v0.15: the log is written by a background thread
                 string uiaLogText = File.Exists(uiaLog) ? File.ReadAllText(uiaLog, Encoding.UTF8) : "";
                 Check(uiaLogText.Contains("uia: conversion blocked (password field)"),
                       "uia: the password block is written to the log once", "");
@@ -2788,6 +2864,7 @@ namespace KeyFlow
                 AppConfig addReloaded = AppConfig.Load(addConfigPath);
                 Check(addReloaded.UserWords.Count == 1 && addReloaded.UserWords[0] == "kuen",
                       "add-word: userWords persists across save/load", "");
+                Logger.Flush(); // v0.15: the log is written by a background thread
                 string addLogText = File.Exists(addLog) ? File.ReadAllText(addLog, Encoding.UTF8) : "";
                 Check(addLogText.Contains("added to dictionary: 'kuen'"),
                       "add-word: the log line \"added to dictionary: '<word>'\" is written", "");
@@ -2801,6 +2878,7 @@ namespace KeyFlow
                 // (c) an empty selection and nothing remembered -> no-op with a log
                 string nothing = pipeAdd.AddWordToDictionary(delegate { return "   "; }, (IntPtr)0x00099999);
                 Check(nothing == null, "add-word: an empty selection (and no last word) is a no-op", "");
+                Logger.Flush(); // v0.15: the log is written by a background thread
                 addLogText = File.Exists(addLog) ? File.ReadAllText(addLog, Encoding.UTF8) : "";
                 Check(addLogText.Contains("nothing to add"), "add-word: the no-op is logged", "");
 
@@ -3076,6 +3154,7 @@ namespace KeyFlow
                       "substitutions: rules persist in config.json",
                       "count=" + subReloaded.SubstitutionRules.Count);
 
+                Logger.Flush(); // v0.15: the log is written by a background thread
                 string subLogText = File.Exists(subLog) ? File.ReadAllText(subLog, Encoding.UTF8) : "";
                 Check(subLogText.Contains("action=substitute"), "substitutions: the applied substitution is logged", "");
                 Check(subLogText.Contains("action=would-substitute"), "substitutions: monitor mode logs would-substitute", "");
@@ -3086,6 +3165,193 @@ namespace KeyFlow
                 try { if (Directory.Exists(subTempDir)) Directory.Delete(subTempDir, true); } catch { }
             }
 
+            // ---- [19/19] v0.15: robustness, privacy and performance fixes ---------------
+            Console.WriteLine();
+            Console.WriteLine("[19/19] v0.15: CapsLock, real TLD list, yo scoring, O(1) dictionary, layouts, async log, UI dispatcher, UIA dispose");
+            Mark("v0.15 fixes");
+
+            // (a) CapsLock: IsToggled must use GetKeyState's toggle bit, not GetAsyncKeyState's 'pressed since last call' bit
+            bool toggleBit = (Native.GetKeyState(Native.VK_CAPITAL) & 0x0001) != 0;
+            Check(Native.IsToggled(Native.VK_CAPITAL) == toggleBit,
+                  "caps: Native.IsToggled(VK_CAPITAL) returns the GetKeyState toggle bit", "");
+
+            // (b) LangModel: a yo spelling that is not in the word list falls back to its ye spelling (no OOV penalty)
+            double yoScore = models.Ru.ScoreRun("\u043e\u0431\u044a\u0451\u043c", true, -1.0);
+            double yeP;
+            bool hasYe = models.Ru.WordLog10.TryGetValue("\u043e\u0431\u044a\u0435\u043c", out yeP);
+            Check(hasYe && Math.Abs(yoScore - yeP) < 1e-6,
+                  "yo scoring: \"\u043e\u0431\u044a\u0451\u043c\" (absent list) uses the dictionary score of \"\u043e\u0431\u044a\u0435\u043c\", not ngram+OOV",
+                  "yoScore=" + yoScore + " yeWordLog=" + (hasYe ? yeP.ToString() : "n/a"));
+            double yoExact = models.Ru.ScoreRun("\u0432\u0441\u0451", true, -1.0);
+            double yoP;
+            models.Ru.WordLog10.TryGetValue("\u0432\u0441\u0451", out yoP);
+            Check(Math.Abs(yoExact - yoP) < 1e-6, "yo scoring: an exact yo dictionary entry still wins", "");
+            AppConfig yoCfg = new AppConfig();
+            Detector yoDet = new Detector(models, DetectorOptions.FromConfig(yoCfg));
+            Check(yoDet.IsKnownWord("\u043e\u0431\u044a\u0451\u043c", "ru"), "yo scoring: IsKnownWord folds yo to ye (already true in 0.14)", "");
+
+            // (c) WordDictionary: O(1) lookup through the cached index; the list stays live
+            List<string> idxWords = new List<string>();
+            idxWords.Add("swift");
+            Check(WordDictionary.ContainsStem(idxWords, "swifts"), "index: stem match works through the index (swift -> swifts)", "");
+            int idxAfterFirst = WordDictionary.CachedIndexCount;
+            Check(WordDictionary.ContainsStem(idxWords, "swifts") && WordDictionary.ContainsStem(idxWords, "swiftly") == false,
+                  "index: repeated lookups keep the same semantics", "");
+            Check(WordDictionary.CachedIndexCount == idxAfterFirst, "index: the per-list index is reused (no rebuild per lookup)", "");
+            idxWords.Add("hello");
+            Check(WordDictionary.ContainsStem(idxWords, "hellos"), "index: an appended word is visible at once (Count invalidation)", "");
+            idxWords[idxWords.Count - 1] = "world";
+            Check(WordDictionary.ContainsStem(idxWords, "worlds") && !WordDictionary.ContainsStem(idxWords, "hellos")
+                  && WordDictionary.ContainsStem(idxWords, "swifts"),
+                  "index: replacing the last entry invalidates the index (worlds yes, hellos no, swifts yes)", "");
+            List<string> bigWords = new List<string>();
+            for (int bi = 0; bi < 7000; bi++) bigWords.Add("word" + bi);
+            Check(WordDictionary.ContainsStem(bigWords, "word6999x"), "index: 7000-entry dictionary builds and matches", "");
+            System.Diagnostics.Stopwatch idxWatch = System.Diagnostics.Stopwatch.StartNew();
+            int idxOk = 0;
+            for (int bi = 0; bi < 2000; bi++)
+                if (WordDictionary.ContainsStem(bigWords, "word" + ((bi * 37) % 7000) + "x")) idxOk++;
+            idxWatch.Stop();
+            Check(idxOk == 2000 && idxWatch.ElapsedMilliseconds < 2000,
+                  "index: 2000 stem lookups in a 7000-word list are fast (O(1))",
+                  "ok=" + idxOk + " ms=" + idxWatch.ElapsedMilliseconds);
+            Check(!WordDictionary.ContainsStem(bigWords, "word123xy"), "index: the one-letter prefix tolerance is still exact", "");
+            Check(WordDictionary.Contains(bigWords, "WORD42") && !WordDictionary.Contains(bigWords, "word42x"),
+                  "index: exact Contains still normalizes and is case-insensitive", "");
+
+            // (d) LayoutMap: the conversion target is chosen from the installed layouts
+            string[] enUk = new string[] { LayoutMap.En, LayoutMap.Uk };
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.En, enUk), LayoutMap.Uk, "layouts: EN+UK (no RU): EN converts to UK");
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.Ru, enUk), LayoutMap.En, "layouts: EN+UK installed: RU converts to EN");
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.En, new string[] { LayoutMap.En, LayoutMap.Ru }), LayoutMap.Ru, "layouts: EN+RU: EN converts to RU");
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.En, new string[] { LayoutMap.Ru, LayoutMap.Uk, LayoutMap.En }), LayoutMap.Ru, "layouts: RU is preferred over UK when both are installed");
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.Uk, new string[] { LayoutMap.Ru, LayoutMap.Uk }), LayoutMap.Ru, "layouts: UK with RU but no EN converts to RU");
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.En, new string[] { LayoutMap.En }), LayoutMap.Ru, "layouts: single installed layout falls back to the historical mapping");
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.En, new string[0]), LayoutMap.Ru, "layouts: empty layout list falls back to the historical mapping");
+            CheckEq(LayoutMap.ChooseOther(LayoutMap.Unknown, enUk), LayoutMap.Unknown, "layouts: unknown layout has no other layout");
+            LayoutMap.SetInstalledLayoutsForTest(enUk);
+            CheckEq(LayoutMap.Other(LayoutMap.En), LayoutMap.Uk, "layouts: Other(EN) returns UK when only EN+UK are installed");
+            CheckEq(LayoutMap.Other(LayoutMap.Uk), LayoutMap.En, "layouts: Other(UK) returns EN");
+            LayoutMap.SetInstalledLayoutsForTest(new string[] { LayoutMap.En, LayoutMap.Ru });
+            CheckEq(LayoutMap.Other(LayoutMap.En), LayoutMap.Ru, "layouts: Other(EN) is RU again with the pinned EN+RU list");
+            long mono1 = CachedContextProbe.MonotonicMs();
+            System.Threading.Thread.Sleep(2);
+            long mono2 = CachedContextProbe.MonotonicMs();
+            Check(mono2 >= mono1 && mono1 > 0, "clock: the UIA cache clock is monotonic milliseconds (Stopwatch based)", "");
+
+            // (e) Logger: asynchronous queue, Flush, path switch and redaction
+            string logTempDir = Path.Combine(Path.GetTempPath(), "keyflow-selftest-log-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(logTempDir);
+            try
+            {
+                string logA = Path.Combine(logTempDir, "a.log");
+                string logB = Path.Combine(logTempDir, "b.log");
+                Logger.RedactText = false;
+                Logger.Init(logA, true);
+                Logger.Write("active typed=\"secretword\" diff=1,23 reason=confident action=keep");
+                Logger.Flush();
+                string aText = File.Exists(logA) ? File.ReadAllText(logA, Encoding.UTF8) : "";
+                Check(aText.Contains("typed=\"secretword\"") && aText.Contains("reason=confident"),
+                      "logger: a queued line is on disk after Flush()", "");
+                Logger.Write("line-before-switch");
+                Logger.Init(logB, true);
+                aText = File.Exists(logA) ? File.ReadAllText(logA, Encoding.UTF8) : "";
+                Check(aText.Contains("line-before-switch"), "logger: Init(newPath) drains pending lines to the old path", "");
+                Logger.Write("b-line");
+                Logger.Flush();
+                string bText = File.Exists(logB) ? File.ReadAllText(logB, Encoding.UTF8) : "";
+                Check(bText.Contains("b-line") && !bText.Contains("line-before-switch"), "logger: writes go to the new path after Init", "");
+                Logger.RedactText = true;
+                Logger.Write("active typed=\"secretword\" diff=1,23 reason=confident action=keep");
+                Logger.Flush();
+                bText = File.ReadAllText(logB, Encoding.UTF8);
+                Check(!bText.Contains("secretword") && bText.Contains("<redacted:10>") && bText.Contains("typed=\"<redacted:10>\"")
+                      && bText.Contains("reason=confident") && bText.Contains("action=keep"),
+                      "logger: redactText hides quoted words but keeps metadata (diff/reason/action)", "");
+                Logger.RedactText = false;
+                System.Diagnostics.Stopwatch logWatch = System.Diagnostics.Stopwatch.StartNew();
+                for (int li = 0; li < 5000; li++) Logger.Write("queued line " + li + " payload-xxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+                logWatch.Stop();
+                Check(logWatch.ElapsedMilliseconds < 1500, "logger: 5000 enqueues return quickly (file I/O is on the worker thread)",
+                      "ms=" + logWatch.ElapsedMilliseconds);
+                Logger.Flush();
+            }
+            finally
+            {
+                Logger.RedactText = false;
+                Logger.Init(null, true);
+                try { if (Directory.Exists(logTempDir)) Directory.Delete(logTempDir, true); } catch { }
+            }
+
+            // (f) UI dispatcher: post-hook work (config save + balloon) is queued, never executed in the hook
+            long asyncClock = 52000000;
+            AppConfig asyncCfg = new AppConfig();
+            asyncCfg.Enabled = true;
+            asyncCfg.Mode = AppConfig.ModeActive;
+            asyncCfg.LogDecisions = false;
+            asyncCfg.LearningEnabled = true;
+            Detector asyncDet = new Detector(models, DetectorOptions.FromConfig(asyncCfg));
+            RecordingCorrector recAsync = new RecordingCorrector();
+            KeyboardPipeline pipeAsync = new KeyboardPipeline(asyncCfg, asyncDet, recAsync,
+                delegate { return asyncClock; }, new GameDetector(asyncCfg, new FakeWindowProbe()), new FakeKeyboardHook());
+            List<Action> queuedUi = new List<Action>();
+            pipeAsync.SetUiDispatcher(delegate(Action action) { queuedUi.Add(action); });
+            List<string> asyncLearned = new List<string>();
+            pipeAsync.WordLearned += delegate(string w) { asyncLearned.Add(w); };
+            FeedLetters(pipeAsync, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeAsync, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            CheckPlan(recAsync, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "dispatcher: the auto-correction still happens on space");
+            asyncClock += 500;
+            DoubleShiftTap(pipeAsync, fakeHwnd, null, asyncClock);
+            Check(asyncCfg.LearnedWords.Count == 1 && asyncCfg.LearnedWords[0] == "ghbdtn", "dispatcher: the word is learned", "");
+            Check(asyncLearned.Count == 0 && queuedUi.Count == 1,
+                  "dispatcher: WordLearned is queued, not raised inside the hook",
+                  "raised=" + asyncLearned.Count + " queued=" + queuedUi.Count);
+            for (int qi = 0; qi < queuedUi.Count; qi++) queuedUi[qi]();
+            queuedUi.Clear();
+            Check(asyncLearned.Count == 1 && asyncLearned[0] == "ghbdtn", "dispatcher: running the queued action raises WordLearned (tray saves the config there)", "");
+            List<string> asyncAdded = new List<string>();
+            pipeAsync.WordAddedToDictionary += delegate(string w) { asyncAdded.Add(w); };
+            string addedWord = pipeAsync.AddWordToDictionary(delegate { return "\u043a\u0443\u0435\u043d"; }, fakeHwnd);
+            Check(addedWord == "\u043a\u0443\u0435\u043d" && asyncAdded.Count == 0 && queuedUi.Count == 1,
+                  "dispatcher: AddWordToDictionary queues its WordAdded event too",
+                  "word=" + addedWord + " raised=" + asyncAdded.Count + " queued=" + queuedUi.Count);
+            for (int qi = 0; qi < queuedUi.Count; qi++) queuedUi[qi]();
+            queuedUi.Clear();
+            Check(asyncAdded.Count == 1 && asyncAdded[0] == "\u043a\u0443\u0435\u043d", "dispatcher: the queued WordAdded event is delivered once", "");
+
+            // (g) UIA probe disposal: CachedContextProbe forwards Dispose to the MTA worker probe
+            AppConfig probeCfg = new AppConfig();
+            DisposableFakeContextProbe innerProbe = new DisposableFakeContextProbe();
+            CachedContextProbe cachedProbe = new CachedContextProbe(innerProbe, delegate { return 1000L; }, 300);
+            KeyboardPipeline probePipe = new KeyboardPipeline(probeCfg, new Detector(models, DetectorOptions.FromConfig(probeCfg)),
+                new RecordingCorrector(), delegate { return 1000L; }, new GameDetector(probeCfg, new FakeWindowProbe()),
+                new FakeKeyboardHook(), cachedProbe);
+            Check(!innerProbe.Disposed, "uia: the probe is alive before disposal", "");
+            probePipe.Dispose();
+            Check(innerProbe.Disposed, "uia: disposing the pipeline disposes the cached probe and its inner worker", "");
+
+            // (h) config schema v11: redactText default + migration, logDecisions default false
+            Dictionary<string, object> v10Dict = Json.AsObject(Json.Parse("{\"version\":10,\"enabled\":true,\"mode\":\"active\",\"logDecisions\":true,\"userWords\":[\"kuen\"]}"));
+            AppConfig v11Migrated = AppConfig.FromJsonDict(v10Dict);
+            Check(v11Migrated.Version == 11 && v11Migrated.WasMigrated && v11Migrated.RedactText && v11Migrated.LogDecisions
+                  && v11Migrated.UserWords.Count == 1 && v11Migrated.Mode == AppConfig.ModeActive,
+                  "config v10->v11: redactText defaults to true, explicit logDecisions/userWords/mode are preserved",
+                  "ver=" + v11Migrated.Version + " migrated=" + v11Migrated.WasMigrated + " redact=" + v11Migrated.RedactText + " log=" + v11Migrated.LogDecisions);
+            Dictionary<string, object> v11Dict = Json.AsObject(Json.Parse("{\"version\":11,\"redactText\":false,\"logDecisions\":false}"));
+            AppConfig v11Loaded = AppConfig.FromJsonDict(v11Dict);
+            Check(v11Loaded.Version == 11 && !v11Loaded.WasMigrated && !v11Loaded.RedactText,
+                  "config v11: an explicit redactText=false is kept and no migration is reported", "");
+            AppConfig freshCfg = new AppConfig();
+            Check(!freshCfg.LogDecisions && freshCfg.RedactText,
+                  "defaults v0.15: new installs have logDecisions=false, redactText=true", "");
+
+            // (i) clipboard: a null/empty text must never clear the clipboard
+            Check(!ClipboardHelper.TrySetText(null) && !ClipboardHelper.TrySetText(""),
+                  "clipboard: TrySetText(null/empty) is a no-op and never calls Clipboard.Clear", "");
+
+            // restore the live layout discovery for anything that runs after the selftest
+            LayoutMap.SetInstalledLayoutsForTest(null);
             // ---- summary ----
             Console.WriteLine();
             Console.WriteLine("---------------------------------------------------");

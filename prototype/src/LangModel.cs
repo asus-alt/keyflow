@@ -45,6 +45,15 @@ namespace KeyFlow
             {
                 double wordLog;
                 if (WordLog10.TryGetValue(lower, out wordLog)) return wordLog;
+                // v0.15: Detector.IsKnownWord folds U+0451 (yo) to U+0435 (ye) because the
+                // 30k frequency lists often store only the plain spelling. ScoreRun did not,
+                // so such words were treated as OOV here and got the oovPenalty on top of
+                // their n-gram score. Use the same folded lookup as the dictionary path.
+                if (lower.IndexOf('\u0451') >= 0)
+                {
+                    string folded = lower.Replace('\u0451', '\u0435');
+                    if (WordLog10.TryGetValue(folded, out wordLog)) return wordLog;
+                }
             }
             return NgramLog10(lower) + oovPenalty;
         }

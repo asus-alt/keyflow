@@ -21,6 +21,13 @@
 //   * exact match always wins and is checked first;
 //   * single letters and digit-only entries are matched EXACTLY only (no stemming), so
 //     "a"/"i"/"7"/"42" behave exactly as before.
+//
+// v0.15 -- O(1) LOOKUP.  v0.14 walked the whole List<string> twice per candidate word
+// (up to 7000 entries with a stemmer call each).  Each list now has a cached index:
+// a HashSet of exact entries, a HashSet of precomputed stems and a HashSet of stems
+// without their last letter (the one-letter prefix tolerance of Stemmer.StemsMatch).
+// The index is rebuilt automatically when the list instance, its Count or its last
+// entry changes; SyncFromConfig() warms it.  The matching semantics are unchanged.
 using System;
 using System.Collections.Generic;
 
@@ -62,44 +69,118 @@ namespace KeyFlow
             return false;
         }
 
+        private sealed class WordIndex
+        {
+            public List<string> Source;
+            public int Count;
+            public string Last;
+            public HashSet<string> Exact;        // raw entries, as stored (old exact-match semantics)
+            public HashSet<string> Stems;        // StemOf(entry) for entries with >= 2 chars and a letter
+            public HashSet<string> StemPrefixes; // stem without its last char (len >= MinPrefixMatch)
+        }
+
+        private static readonly object IndexSync = new object();
+        private static readonly Dictionary<List<string>, WordIndex> Indexes =
+            new Dictionary<List<string>, WordIndex>();
+
+        private static WordIndex BuildIndex(List<string> words)
+        {
+            string[] copy;
+            int count = words.Count;
+            copy = new string[count];
+            words.CopyTo(copy);
+            WordIndex idx = new WordIndex();
+            idx.Source = words;
+            idx.Count = count;
+            idx.Last = count > 0 ? copy[count - 1] : null;
+            idx.Exact = new HashSet<string>(StringComparer.Ordinal);
+            idx.Stems = new HashSet<string>(StringComparer.Ordinal);
+            idx.StemPrefixes = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < count; i++)
+            {
+                string w = copy[i];
+                if (w == null) continue;
+                idx.Exact.Add(w);
+                if (w.Length < 2 || !HasLetters(w)) continue;
+                string stem = StemOf(w);
+                if (stem.Length == 0) continue;
+                idx.Stems.Add(stem);
+                if (stem.Length - 1 >= Stemmer.MinPrefixMatch)
+                    idx.StemPrefixes.Add(stem.Substring(0, stem.Length - 1));
+            }
+            return idx;
+        }
+
+        /// <summary>Return the cached index for this list, rebuilding it when the list was
+        /// replaced, appended to or its last entry changed (the only live mutation in Config).</summary>
+        private static WordIndex GetIndex(List<string> words)
+        {
+            if (words == null) return null;
+            lock (IndexSync)
+            {
+                WordIndex idx;
+                if (Indexes.TryGetValue(words, out idx))
+                {
+                    int count = words.Count;
+                    if (idx.Count == count)
+                    {
+                        if (count == 0) return idx;
+                        string last = words[count - 1];
+                        if (ReferenceEquals(last, idx.Last) || string.Equals(last, idx.Last, StringComparison.Ordinal))
+                            return idx;
+                    }
+                }
+                idx = BuildIndex(words);
+                Indexes[words] = idx;
+                return idx;
+            }
+        }
+
         /// <summary>True when <paramref name="text"/> (or its word key) is listed in
-        /// <paramref name="words"/> by EXACT normalized match (v0.8 semantics).</summary>
+        /// <paramref name="words"/> by EXACT normalized match (v0.8 semantics), O(1).</summary>
         public static bool Contains(List<string> words, string text)
         {
-            if (words == null || words.Count == 0 || text == null) return false;
+            if (words == null || text == null) return false;
             string normal = Normalize(text);
             if (normal.Length == 0) return false;
+            WordIndex idx = GetIndex(words);
+            if (idx == null || idx.Exact.Count == 0) return false;
+            if (idx.Exact.Contains(normal)) return true;
             string key = Key(text);
-            for (int i = 0; i < words.Count; i++)
-            {
-                string w = words[i];
-                if (w == null) continue;
-                if (string.Equals(w, normal, StringComparison.Ordinal)) return true;
-                if (key.Length > 0 && string.Equals(w, key, StringComparison.Ordinal)) return true;
-            }
+            return key.Length > 0 && idx.Exact.Contains(key);
+        }
+
+        /// <summary>v0.15: O(1) equivalent of Stemmer.StemsMatch over every indexed stem.</summary>
+        private static bool IndexStemMatches(WordIndex idx, string targetStem)
+        {
+            if (targetStem.Length == 0) return false;
+            if (idx.Stems.Contains(targetStem)) return true;
+            // dictionary stem is one letter SHORTER than the target and still >= MinPrefixMatch
+            if (targetStem.Length - 1 >= Stemmer.MinPrefixMatch
+                && idx.Stems.Contains(targetStem.Substring(0, targetStem.Length - 1)))
+                return true;
+            // dictionary stem is one letter LONGER and starts with the target stem
+            if (targetStem.Length >= Stemmer.MinPrefixMatch && idx.StemPrefixes.Contains(targetStem))
+                return true;
             return false;
         }
 
         /// <summary>v0.11: exact match first, then a STEM match (lowercase, "yo" folded to
         /// "ye").  Single letters and digit-only entries are matched exactly only, so the
-        /// old behavior for them is preserved.</summary>
+        /// old behavior for them is preserved. v0.15: O(1) through the cached index.</summary>
         public static bool ContainsStem(List<string> words, string text)
         {
-            if (words == null || words.Count == 0 || text == null) return false;
+            if (words == null || text == null) return false;
+            if (words.Count == 0) return false;
             if (Contains(words, text)) return true;
             string key = Key(text);
             if (key.Length < 2 || !HasLetters(key)) return false;
+            WordIndex idx = GetIndex(words);
+            if (idx == null) return false;
             string targetStem = StemOf(key);
             if (targetStem.Length == 0) return false;
-            for (int i = 0; i < words.Count; i++)
-            {
-                string w = words[i];
-                if (w == null || w.Length < 2 || !HasLetters(w)) continue;
-                if (Stemmer.StemsMatch(targetStem, StemOf(w))) return true;
-            }
-            return false;
+            return IndexStemMatches(idx, targetStem);
         }
-
         /// <summary>v0.11: true when two words share a stem (the vocabulary forms of one
         /// word, with the documented one-letter prefix tolerance of <see cref="Stemmer"/>).</summary>
         public static bool StemMatches(string wordA, string wordB)
@@ -123,7 +204,16 @@ namespace KeyFlow
             if (config == null) return;
             Prime(config.UserWords);
             Prime(config.LearnedWords);
+            // v0.15: build (or refresh) the O(1) indexes while we are on the config path
+            lock (IndexSync)
+            {
+                if (config.UserWords != null) Indexes[config.UserWords] = BuildIndex(config.UserWords);
+                if (config.LearnedWords != null) Indexes[config.LearnedWords] = BuildIndex(config.LearnedWords);
+            }
         }
+
+        /// <summary>v0.15: diagnostics -- number of indexes currently cached.</summary>
+        public static int CachedIndexCount { get { lock (IndexSync) return Indexes.Count; } }
 
         private static void Prime(List<string> words)
         {

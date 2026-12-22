@@ -44,15 +44,17 @@ namespace KeyFlow
 
     public static class Corrector
     {
+        /// <summary>v0.15: the whole string goes out as ONE SendInput batch (2 events per
+        /// character) instead of two system calls per character inside the hook.</summary>
         public static void SendUnicodeText(string text)
         {
-            if (string.IsNullOrEmpty(text)) return;
-            for (int i = 0; i < text.Length; i++) Native.SendUnicodeChar(text[i]);
+            Native.SendUnicodeText(text);
         }
 
+        /// <summary>v0.15: all Backspaces in one SendInput batch.</summary>
         public static void SendBackspaces(int count)
         {
-            for (int i = 0; i < count; i++) Native.SendVirtualKey((ushort)Native.VK_BACK);
+            if (count > 0) Native.SendInputs(Native.BuildVirtualKeyInputs(count, (ushort)Native.VK_BACK));
         }
 
         /// <summary>v0.12: send Ctrl+C (the copy chord used by the selection helpers).</summary>
@@ -70,7 +72,7 @@ namespace KeyFlow
         /// <summary>v0.12: send <paramref name="count"/> Left arrows (substitution cursor marker).</summary>
         public static void SendArrowLeft(int count)
         {
-            for (int i = 0; i < count; i++) Native.SendVirtualKey((ushort)Native.VK_LEFT);
+            if (count > 0) Native.SendInputs(Native.BuildVirtualKeyInputs(count, (ushort)Native.VK_LEFT));
         }
 
         /// <summary>v0.12: replace the last <paramref name="backspaces"/> characters with a
@@ -79,9 +81,17 @@ namespace KeyFlow
         public static void Substitute(int backspaces, string text, int cursorBack)
         {
             if (backspaces < 0) backspaces = 0;
-            SendBackspaces(backspaces);
-            SendUnicodeText(text);
-            if (cursorBack > 0) SendArrowLeft(cursorBack);
+            if (cursorBack < 0) cursorBack = 0;
+            // v0.15: Backspaces + template + Left arrows are packed into ONE SendInput
+            // batch, so the keystrokes cannot interleave with the user's next key.
+            Native.INPUT[] backs = Native.BuildVirtualKeyInputs(backspaces, (ushort)Native.VK_BACK);
+            Native.INPUT[] chars = Native.BuildUnicodeInputs(text);
+            Native.INPUT[] arrows = Native.BuildVirtualKeyInputs(cursorBack, (ushort)Native.VK_LEFT);
+            Native.INPUT[] all = new Native.INPUT[backs.Length + chars.Length + arrows.Length];
+            Array.Copy(backs, 0, all, 0, backs.Length);
+            Array.Copy(chars, 0, all, backs.Length, chars.Length);
+            Array.Copy(arrows, 0, all, backs.Length + chars.Length, arrows.Length);
+            Native.SendInputs(all);
         }
 
         public static bool SwitchActiveLayout(string layout)
@@ -140,7 +150,7 @@ namespace KeyFlow
         public static string ConvertSelection(string sourceLayout, out string error)
         {
             error = null;
-            string saved = ClipboardHelper.TryGetText();
+            ClipboardBackup saved = ClipboardHelper.Capture();   // v0.15: every format, not only text
             uint seq = ClipboardHelper.Sequence();
             SendCtrlKey(0x43); // 'C'
 
@@ -158,6 +168,7 @@ namespace KeyFlow
             }
             if (changedSeq == seq || string.IsNullOrEmpty(selection))
             {
+                ClipboardHelper.Restore(saved);
                 error = "no text selection copied from the focused application";
                 return null;
             }
@@ -166,12 +177,13 @@ namespace KeyFlow
             string converted = LayoutMap.Convert(selection, sourceLayout, target);
             if (!ClipboardHelper.TrySetText(converted))
             {
+                ClipboardHelper.Restore(saved);
                 error = "could not write the converted text to the clipboard";
                 return null;
             }
             SendCtrlKey(0x56); // 'V'
             Thread.Sleep(120);
-            ClipboardHelper.TrySetText(saved);
+            ClipboardHelper.Restore(saved);
             Logger.Write("convert-selection: layout=" + sourceLayout + " chars=" + selection.Length
                          + " -> " + converted.Length);
             return converted;
@@ -184,7 +196,7 @@ namespace KeyFlow
         public static string CopySelectionText(out string error)
         {
             error = null;
-            string saved = ClipboardHelper.TryGetText();
+            ClipboardBackup saved = ClipboardHelper.Capture();   // v0.15: restore every format, not only text
             uint seq = ClipboardHelper.Sequence();
             SendCtrlKey(0x43); // Ctrl+C
 
@@ -200,8 +212,8 @@ namespace KeyFlow
                     if (!string.IsNullOrEmpty(selection)) break;
                 }
             }
-            // put the user's previous clipboard text back (the selection was only read)
-            ClipboardHelper.TrySetText(saved);
+            // put the user's previous clipboard content back (text, image, files...)
+            ClipboardHelper.Restore(saved);
             if (changedSeq == seq || string.IsNullOrEmpty(selection))
             {
                 error = "no text selection copied from the focused application";

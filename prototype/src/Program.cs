@@ -30,6 +30,7 @@ namespace KeyFlow
             string corpusPath = null;
             string decideText = null;
             string decideLayout = "en";
+            string defaultConfigPath = null;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -46,6 +47,7 @@ namespace KeyFlow
                 else if (a == "--corpus" && i + 1 < args.Length) { corpusPath = args[++i]; }
                 else if (a == "--decide" && i + 1 < args.Length) { decideText = args[++i]; }
                 else if (a == "--layout" && i + 1 < args.Length) { decideLayout = args[++i]; }
+                else if (a == "--write-default-config" && i + 1 < args.Length) { defaultConfigPath = args[++i]; }
                 else if (a == "--help" || a == "-h" || a == "/?") { PrintHelp(); return 0; }
                 else
                 {
@@ -72,6 +74,19 @@ namespace KeyFlow
             {
                 AppConfig.ConfigFilePath = Path.GetFullPath(configPath);
                 Console.WriteLine("Using config file: " + AppConfig.EffectiveConfigPath);
+            }
+
+            // v0.15: build.ps1 -Package uses this to write the default config template of the release.
+            if (defaultConfigPath != null)
+            {
+                try
+                {
+                    string full = Path.GetFullPath(defaultConfigPath);
+                    new AppConfig().Save(full);
+                    Console.WriteLine("Default config written: " + full);
+                    return 0;
+                }
+                catch (Exception ex) { Console.Error.WriteLine("cannot write the default config: " + ex.Message); return 1; }
             }
 
             string resolvedModel = AppConfig.ResolveModelPath(modelPath);
@@ -155,6 +170,7 @@ namespace KeyFlow
                 catch (Exception ex) { Logger.Error("config-migrate", ex); }
             }
             Logger.Init(AppConfig.LogPathValue, config.LogDecisions);
+            Logger.RedactText = config.RedactText;   // v0.15: quoted words never reach the file in clear
             Logger.Write("---- KeyFlow starting, argv=" + string.Join(" ", args) + " mode=" + config.Mode
                          + " enabled=" + config.Enabled + " elevated=" + elevated);
 
@@ -194,7 +210,7 @@ namespace KeyFlow
 
         private static void PrintHelp()
         {
-            Console.WriteLine(ProductName + " 0.12 -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
+            Console.WriteLine(ProductName + " " + AppInfo.Version + " -- keyboard layout auto-switcher prototype (.NET Framework 4.8)");
             Console.WriteLine();
             Console.WriteLine("Two binaries are built from the same sources:");
             Console.WriteLine("  KeyFlow.exe       GUI/tray app (winexe): NO console window; config.json mode");
@@ -219,6 +235,7 @@ namespace KeyFlow
             Console.WriteLine("  --config PATH               use an alternative config file (default: %APPDATA%\\KeyFlow\\config.json)");
             Console.WriteLine("  --testdata DIR              directory with the *.tsv test corpora");
             Console.WriteLine("  --corpus PATH               alternative dev corpus for --tune");
+            Console.WriteLine("  --write-default-config PATH write a fresh default config (schema v" + AppConfig.SchemaVersion + ") and exit");
             Console.WriteLine();
             Console.WriteLine("Hotkeys (defaults, editable in Settings):");
             Console.WriteLine("  Ctrl+Shift+1   convert last segment (same as double Left Shift)");
@@ -231,7 +248,7 @@ namespace KeyFlow
             Console.WriteLine("Admin autostart without logon UAC: install-autostart-admin.cmd /");
             Console.WriteLine("uninstall-autostart-admin.cmd (Task Scheduler, /RL HIGHEST /SC ONLOGON).");
             Console.WriteLine();
-            Console.WriteLine("Feature summary (v0.12, GUI binary has no console output):");
+            Console.WriteLine("Feature summary (v" + AppInfo.Version + ", GUI binary has no console output):");
             Console.WriteLine("  UI Automation context (v0.9): the polling timer publishes a cached snapshot of");
             Console.WriteLine("  the focused control; the keyboard hook NEVER calls UIA (a UIA call can block).");
             Console.WriteLine("  A password field is never buffered/converted (uiaGating=password, default);");

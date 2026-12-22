@@ -43,6 +43,7 @@ namespace KeyFlow
         private ComboBox _cmbUiaGating;
         private NumericUpDown _numUiaTimeout;
         private CheckBox _chkLearning;
+        private CheckBox _chkRedact;
         private CheckBox _chkFixStuckShift;
         private Label _lblLearned;
         private Button _btnClearLearned;
@@ -66,14 +67,14 @@ namespace KeyFlow
 
             int y = 8;
             Label title = new Label();
-            title.Text = "KeyFlow 0.14 - keyboard layout auto-switcher (prototype)";
+            title.Text = AppInfo.SettingsTitle;
             title.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             title.SetBounds(12, y, 520, 22);
             Controls.Add(title);
             y += 28;
 
             // ---- General ----
-            GroupBox g1 = NewGroup("General", 12, y, 536, 146);
+            GroupBox g1 = NewGroup("General", 12, y, 536, 172);
             Controls.Add(g1); // v0.8 bugfix: the groups were created but never added to the form
             _chkEnabled = NewCheck(g1, "Enabled (installs the WH_KEYBOARD_LL hook)", 12, 22, _cfg.Enabled, 320);
             NewLabel(g1, "Mode:", 12, 48, 50);
@@ -87,7 +88,8 @@ namespace KeyFlow
             _chkAutostart = NewCheck(g1, "Start with Windows (HKCU\\...\\Run)", 12, 72, _cfg.Autostart, 320);
             _chkLog = NewCheck(g1, "Log decisions to file", 12, 94, _cfg.LogDecisions, 260);
             _chkPunct = NewCheck(g1, "Evaluate on punctuation (soft terminator)", 12, 116, _cfg.EvaluateOnPunctuation, 320);
-            y += 154;
+            _chkRedact = NewCheck(g1, "Hide typed text in the log (metadata only, v0.15)", 12, 138, _cfg.RedactText, 400);
+            y += 180;
 
             // ---- Detection ----
             GroupBox g2 = NewGroup("Detection (score = log10 P(typed) - log10 P(converted))", 12, y, 536, 160);
@@ -347,6 +349,7 @@ namespace KeyFlow
             _cfg.Mode = _cmbMode.SelectedIndex == 1 ? AppConfig.ModeActive : AppConfig.ModeMonitor;
             _cfg.Autostart = _chkAutostart.Checked;
             _cfg.LogDecisions = _chkLog.Checked;
+            _cfg.RedactText = _chkRedact.Checked;
             _cfg.EvaluateOnPunctuation = _chkPunct.Checked;
             _cfg.AutoMinLetters = (int)_numMinLetters.Value;
             _cfg.MaxAutoRetypeLength = (int)_numMaxRetype.Value;

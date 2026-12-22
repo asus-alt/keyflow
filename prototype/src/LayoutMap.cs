@@ -135,12 +135,97 @@ namespace KeyFlow
         }
 
         // ------------------------------------------------------------------
+        // v0.15: installed-layouts discovery.  Other() used to be hard-wired en->ru,
+        // ru->en, uk->en; on a machine with EN+UK (no RU) a conversion from EN tried
+        // to switch to RU and Windows silently added an EN-US layout. Now the target
+        // is chosen from the layouts that are really installed.
+        private static readonly object InstalledSync = new object();
+        private static string[] _installedLayouts;   // null = not queried yet
+        private static string[] _installedOverride;  // set by --selftest for determinism
+
+        private static string[] QueryInstalledLayouts()
+        {
+            try
+            {
+                int n = Native.GetKeyboardLayoutList(0, null);
+                if (n <= 0) return new string[0];
+                IntPtr[] list = new IntPtr[n];
+                n = Native.GetKeyboardLayoutList(n, list);
+                List<string> res = new List<string>();
+                for (int i = 0; i < n && i < list.Length; i++)
+                {
+                    string l = LayoutFromHkl(list[i]);
+                    if (l != Unknown && !res.Contains(l)) res.Add(l);
+                }
+                return res.ToArray();
+            }
+            catch { return new string[0]; }
+        }
+
+        /// <summary>v0.15: re-read the installed keyboard layouts (cheap Win32 call, ~ms).</summary>
+        public static void RefreshInstalledLayouts()
+        {
+            string[] found = QueryInstalledLayouts();
+            lock (InstalledSync) _installedLayouts = found;
+        }
+
+        /// <summary>v0.15: layouts installed in the system as "en"/"ru"/"uk" (cached).</summary>
+        public static string[] InstalledLayouts
+        {
+            get
+            {
+                lock (InstalledSync)
+                {
+                    if (_installedOverride != null) return (string[])_installedOverride.Clone();
+                    if (_installedLayouts == null) _installedLayouts = QueryInstalledLayouts();
+                    return (string[])_installedLayouts.Clone();
+                }
+            }
+        }
+
+        /// <summary>v0.15: pin the layout list for --selftest (null restores live discovery).</summary>
+        public static void SetInstalledLayoutsForTest(string[] layouts)
+        {
+            lock (InstalledSync)
+            {
+                _installedOverride = layouts == null ? null : (string[])layouts.Clone();
+            }
+        }
+
+        /// <summary>v0.15: choose the conversion target: the first candidate that is really
+        /// installed; when none is known/installed fall back to the historical mapping.
+        ///   en -> ru, uk   ru -> en, uk   uk -> en, ru</summary>
+        public static string ChooseOther(string layout, string[] installed)
+        {
+            if (layout != En && layout != Ru && layout != Uk) return Unknown;
+            string fallback = layout == En ? Ru : En;
+            string first = layout == En ? Ru : En;
+            string second = layout == En ? Uk : (layout == Ru ? Uk : Ru);
+            if (installed != null && installed.Length > 0)
+            {
+                for (int i = 0; i < installed.Length; i++)
+                {
+                    string l = installed[i];
+                    if (l == first || l == second) return l;
+                }
+            }
+            return fallback;
+        }
+
         public static string Other(string layout)
         {
-            if (layout == En) return Ru;
-            if (layout == Ru) return En;
-            if (layout == Uk) return En;
-            return Unknown;
+            if (layout != En && layout != Ru && layout != Uk) return Unknown;
+            string[] installed;
+            lock (InstalledSync)
+            {
+                if (_installedOverride != null) installed = (string[])_installedOverride.Clone();
+                else
+                {
+                    if (_installedLayouts == null) _installedLayouts = QueryInstalledLayouts();
+                    installed = (string[])_installedLayouts.Clone();
+                }
+            }
+            return ChooseOther(layout, installed);
         }
 
         public static char ToEnChar(char ch, string layout)
@@ -255,13 +340,39 @@ namespace KeyFlow
             return null;
         }
 
-        /// <summary>Ask the focused window to switch to <paramref name="layout"/> (WM_INPUTLANGCHANGEREQUEST + LoadKeyboardLayout).</summary>
+        /// <summary>v0.15: HKL of an ALREADY INSTALLED layout with the requested primary language
+        /// (en-US, en-GB, ... all match "en"). Returns IntPtr.Zero when none is installed.</summary>
+        public static IntPtr FindInstalledHkl(string layout)
+        {
+            try
+            {
+                int n = Native.GetKeyboardLayoutList(0, null);
+                if (n <= 0) return IntPtr.Zero;
+                IntPtr[] list = new IntPtr[n];
+                n = Native.GetKeyboardLayoutList(n, list);
+                for (int i = 0; i < n && i < list.Length; i++)
+                {
+                    if (LayoutFromHkl(list[i]) == layout) return list[i];
+                }
+            }
+            catch { }
+            return IntPtr.Zero;
+        }
+
+        /// <summary>Ask the focused window to switch to <paramref name="layout"/> (WM_INPUTLANGCHANGEREQUEST).
+        /// v0.15: uses the HKL of a layout that is already installed (EN-GB stays EN-GB instead of
+        /// loading an extra EN-US); LoadKeyboardLayout is only a fallback when none is installed.</summary>
         public static bool SwitchActiveLayout(string layout)
         {
-            string klid = KlidForLayout(layout);
-            if (klid == null) return false;
-            IntPtr hkl = Native.LoadKeyboardLayout(klid, Native.KLF_ACTIVATE);
-            if (hkl == IntPtr.Zero) return false;
+            if (layout != En && layout != Ru && layout != Uk) return false;
+            IntPtr hkl = FindInstalledHkl(layout);
+            if (hkl == IntPtr.Zero)
+            {
+                string klid = KlidForLayout(layout);
+                if (klid == null) return false;
+                hkl = Native.LoadKeyboardLayout(klid, Native.KLF_ACTIVATE);
+                if (hkl == IntPtr.Zero) return false;
+            }
             IntPtr hwnd = Native.GetForegroundWindow();
             if (hwnd == IntPtr.Zero) return false;
             bool posted = Native.PostMessage(hwnd, (uint)Native.WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, hkl);

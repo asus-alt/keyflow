@@ -231,6 +231,15 @@ namespace KeyFlow
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int vKey);
 
+        // v0.15: the documented way to read a toggle key (CapsLock). GetAsyncKeyState's
+        // 0x0001 bit only says "pressed since the previous call", not "toggled on".
+        [DllImport("user32.dll")]
+        public static extern short GetKeyState(int vKey);
+
+        // v0.15: keyboard layouts that are really installed in the system (see LayoutMap).
+        [DllImport("user32.dll")]
+        public static extern int GetKeyboardLayoutList(int nBuff, [Out] IntPtr[] lpList);
+
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 
@@ -292,10 +301,51 @@ namespace KeyFlow
         /// <summary>Synthesize a UTF-16 character via KEYEVENTF_UNICODE (layout independent).</summary>
         public static void SendUnicodeChar(char ch)
         {
-            INPUT[] arr = new INPUT[2];
-            arr[0] = KeyInput(0, (ushort)ch, KEYEVENTF_UNICODE);
-            arr[1] = KeyInput(0, (ushort)ch, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
-            SendInput(2, arr, Marshal.SizeOf(typeof(INPUT)));
+            SendUnicodeText(ch.ToString());
+        }
+
+        /// <summary>v0.15: a batch of key-down/key-up pairs for one virtual key.</summary>
+        public static INPUT[] BuildVirtualKeyInputs(int count, ushort vk)
+        {
+            if (count < 0) count = 0;
+            INPUT[] arr = new INPUT[count * 2];
+            for (int i = 0; i < count; i++)
+            {
+                arr[i * 2] = KeyInput(vk, 0, 0);
+                arr[i * 2 + 1] = KeyInput(vk, 0, KEYEVENTF_KEYUP);
+            }
+            return arr;
+        }
+
+        /// <summary>v0.15: a batch of Unicode key-down/key-up pairs for the whole string.</summary>
+        public static INPUT[] BuildUnicodeInputs(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return new INPUT[0];
+            INPUT[] arr = new INPUT[text.Length * 2];
+            for (int i = 0; i < text.Length; i++)
+            {
+                arr[i * 2] = KeyInput(0, (ushort)text[i], KEYEVENTF_UNICODE);
+                arr[i * 2 + 1] = KeyInput(0, (ushort)text[i], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+            }
+            return arr;
+        }
+
+        /// <summary>v0.15: send the whole string as ONE SendInput call (2 events per char).
+        /// Returns true when Windows accepted every event.</summary>
+        public static bool SendUnicodeText(string text)
+        {
+            INPUT[] arr = BuildUnicodeInputs(text);
+            if (arr.Length == 0) return true;
+            uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+            return sent == (uint)arr.Length;
+        }
+
+        /// <summary>v0.15: send the whole batch in ONE SendInput call.</summary>
+        public static bool SendInputs(INPUT[] arr)
+        {
+            if (arr == null || arr.Length == 0) return true;
+            uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+            return sent == (uint)arr.Length;
         }
 
         public static int LastError()
@@ -310,7 +360,7 @@ namespace KeyFlow
 
         public static bool IsToggled(int vk)
         {
-            return (GetAsyncKeyState(vk) & 0x0001) != 0;
+            return (GetKeyState(vk) & 0x0001) != 0;
         }
 
         /// <summary>True when this process runs with an elevated (High IL) token.</summary>

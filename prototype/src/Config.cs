@@ -21,6 +21,11 @@
 // selected text), substitutionsEnabled / substitutions[] / substitutionMarker (text
 // expansion templates, see Substitutions.cs).  The v9 -> v10 migration only adds
 // defaults; every older setting is preserved.
+//
+// Schema version 11 (v0.15): redactText (true by default) -- log lines replace every
+// quoted word with <redacted:N>, so app/layout/diff/reason/lengths stay but typed text
+// is not written to disk in clear. The v10 -> v11 migration only adds the default;
+// logDecisions itself is preserved (new installs default to false).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -33,7 +38,7 @@ namespace KeyFlow
     {
         public const string ModeMonitor = "monitor";
         public const string ModeActive = "active";
-        public const int SchemaVersion = 10;
+        public const int SchemaVersion = 11;
 
         // ---- v0.9: UI Automation context gating (see UiaContext.cs) ----
         /// <summary>uiaGating=password: only password fields are protected.</summary>
@@ -62,7 +67,10 @@ namespace KeyFlow
         public bool AllowHotkeysInMonitor = false;
         public List<string> ExcludedProcesses = new List<string>();
         public bool Autostart = false;
-        public bool LogDecisions = true;
+        /// <summary>v0.15: new installs do not write a word log unless asked to.</summary>
+        public bool LogDecisions = false;
+        /// <summary>v0.15: hide quoted text fragments in log lines (schema v11, default true).</summary>
+        public bool RedactText = true;
         public int MaxAutoRetypeLength = 40;
         public bool EvaluateOnPunctuation = true;
         public bool Silent = false;
@@ -200,6 +208,7 @@ namespace KeyFlow
             ExcludedProcesses = new List<string>(other.ExcludedProcesses);
             Autostart = other.Autostart;
             LogDecisions = other.LogDecisions;
+            RedactText = other.RedactText;
             MaxAutoRetypeLength = other.MaxAutoRetypeLength;
             EvaluateOnPunctuation = other.EvaluateOnPunctuation;
             Silent = other.Silent;
@@ -475,6 +484,7 @@ namespace KeyFlow
             d["excludedProcesses"] = ex;
             d["autostart"] = Autostart;
             d["logDecisions"] = LogDecisions;
+            d["redactText"] = RedactText;
             d["maxAutoRetypeLength"] = (long)MaxAutoRetypeLength;
             d["evaluateOnPunctuation"] = EvaluateOnPunctuation;
             d["silent"] = Silent;
@@ -562,6 +572,8 @@ namespace KeyFlow
             }
             c.Autostart = Json.GetBool(d, "autostart", c.Autostart);
             c.LogDecisions = Json.GetBool(d, "logDecisions", c.LogDecisions);
+            // v11 key (v0.15): missing in v10 and older -> default true (redacted log)
+            c.RedactText = Json.GetBool(d, "redactText", c.RedactText);
             c.MaxAutoRetypeLength = Json.GetInt(d, "maxAutoRetypeLength", c.MaxAutoRetypeLength);
             c.EvaluateOnPunctuation = Json.GetBool(d, "evaluateOnPunctuation", c.EvaluateOnPunctuation);
             c.Silent = Json.GetBool(d, "silent", c.Silent);

@@ -55,13 +55,15 @@ namespace KeyFlow
     {
         private readonly AppConfig _config;
         private readonly Detector _detector;
+        /// <summary>v0.15: pin/substitutions/domain/stuck-Shift/detector rule chain (CorrectionEngine.cs).</summary>
+        private readonly CorrectionEngine _engine;
         private readonly ITextCorrector _corrector;
         private readonly Func<long> _clock;
         private readonly LastSegmentManager _segment = new LastSegmentManager();
         private readonly DoubleShiftDetector _doubleShift;
-        private readonly GameDetector _game;
+        /// <summary>v0.15: games + UIA snapshot + process-name cache (ForegroundMonitor.cs).</summary>
+        private readonly ForegroundMonitor _foreground;
         private readonly WordBuffer _buffer = new WordBuffer();
-        private readonly Dictionary<uint, string> _processNames = new Dictionary<uint, string>();
         private readonly IKeyboardHook _hookHost;
         private bool _gameInFocus;
         private long _lastHookStateChangeMs;
@@ -71,19 +73,9 @@ namespace KeyFlow
         private bool _mouseWasDown;
         private bool _disposed;
 
-        // ---- v0.9: UI Automation context snapshot (timer writes, hook reads) ----
+        // ---- v0.9: UI Automation context snapshot -- moved to ForegroundMonitor (v0.15) ----
         /// <summary>How often the polling timer refreshes the UIA snapshot (~200 ms).</summary>
-        public const long ContextRefreshMs = 200;
-        private readonly IContextProbe _contextProbe;
-        /// <summary>Last published snapshot; the hook reads this reference in O(1).</summary>
-        private ContextInfo _contextSnapshot;
-        private IntPtr _contextHwnd = IntPtr.Zero;
-        private bool _contextValid;
-        private long _contextUpdatedMs;
-        private IntPtr _uiaBlockedHwnd = IntPtr.Zero;
-        private string _uiaBlockedReason;
-        /// <summary>Number of (window, reason) context-block transitions logged.</summary>
-        public long ContextBlocks;
+        public const long ContextRefreshMs = ForegroundMonitor.ContextRefreshMs;
 
         // the toggle runs on RELEASE of the second Left Shift: while Shift is physically
         // held, synthetic Backspace could be delivered as Shift+Backspace by some apps.
@@ -103,6 +95,8 @@ namespace KeyFlow
         // ---- v0.14: domain suffix context: a word that starts right after a word-ending dot ----
         private long _dotPendingMs;   // time of the last word-ending '.' (0 = none)
         private bool _wordAfterDot;   // the current buffer was started right after that dot
+        private bool _dotPrevLatin;   // v0.15: the word before that dot is a Latin host label
+        private Action<Action> _uiDispatcher;   // v0.15: async marshaller for post-hook events (TrayApp)
         /// <summary>v0.14: how many times the domain-suffix rule overrode the detector.</summary>
         public long DomainContextHits;
 
@@ -128,6 +122,26 @@ namespace KeyFlow
         public long SubstitutionsApplied;
         /// <summary>Number of successful selection case cycles (v0.12).</summary>
         public long CaseCycles;
+
+        /// <summary>v0.15: queue an action to the UI message loop (Control.BeginInvoke) instead
+        /// of doing its work inside the keyboard hook. TrayApp uses it for the WordLearned /
+        /// WordAdded events, which save config.json and show a balloon (both were blocking the
+        /// hook: SaveConfig() ran inside the LL hook callback). Null = run inline (--selftest).</summary>
+        public void SetUiDispatcher(Action<Action> dispatcher)
+        {
+            _uiDispatcher = dispatcher;
+        }
+
+        private void PostEvent(Action action)
+        {
+            Action<Action> d = _uiDispatcher;
+            if (d != null)
+            {
+                try { d(action); return; }
+                catch { /* fall through: never lose the event */ }
+            }
+            action();
+        }
 
         /// <summary>Raised with the learned word key; the tray app saves the config on it.</summary>
         public event Action<string> WordLearned;
@@ -168,19 +182,22 @@ namespace KeyFlow
             if (detector == null) throw new ArgumentNullException("detector");
             _config = config;
             _detector = detector;
+            _engine = new CorrectionEngine(_config, _detector);
             _corrector = corrector ?? new Win32Corrector();
             _clock = clock != null ? clock : new Func<long>(SystemClock);
             _doubleShift = new DoubleShiftDetector(config.DoubleShiftWindowMs);
-            _game = game != null ? game : new GameDetector(config, new Win32WindowProbe());
+            _foreground = new ForegroundMonitor(config, game, contextProbe);
             _hookHost = hook != null ? hook : new Win32KeyboardHook(new Native.LowLevelKeyboardProc(HookProc));
-            _contextProbe = contextProbe != null ? contextProbe : UiaContext.CreateDefaultProbe(_config);
             ApplyRuntimeConfig();
             _detector.SyncFromConfig(_config);
         }
 
+        /// <summary>v0.15: monotonic milliseconds. Environment.TickCount is a 32-bit int that
+        /// goes negative every 24.9 days of uptime; all the pin/domain/debounce checks compare
+        /// "now - then >= 0" and would break at that boundary.</summary>
         private static long SystemClock()
         {
-            return (long)Environment.TickCount;
+            return Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency;
         }
 
         public long Now()
@@ -195,14 +212,16 @@ namespace KeyFlow
         public AppConfig Config { get { return _config; } }
         public LastSegmentManager Segment { get { return _segment; } }
         public DoubleShiftDetector DoubleShift { get { return _doubleShift; } }
-        public GameDetector Games { get { return _game; } }
+        public GameDetector Games { get { return _foreground.Games; } }
+        /// <summary>v0.9: number of (window, reason) context-block transitions logged.</summary>
+        public long ContextBlocks { get { return _foreground.ContextBlocks; } }
         public string CurrentBuffer { get { return _buffer.Text; } }
         public string CurrentBufferLayout { get { return _buffer.StartLayout; } }
         public string LastExternalProcessName { get { return _lastExternalProcess; } }
         /// <summary>v0.9: the UIA context probe (a fake in --selftest).</summary>
-        public IContextProbe ContextProbe { get { return _contextProbe; } }
+        public IContextProbe ContextProbe { get { return _foreground.Probe; } }
         /// <summary>v0.9: last published UIA snapshot (test/diagnostics; may be null).</summary>
-        internal ContextInfo ContextSnapshot { get { return _contextSnapshot; } }
+        internal ContextInfo ContextSnapshot { get { return _foreground.Snapshot; } }
 
         /// <summary>True when the double Shift / Ctrl+Shift+F11 action has something to convert right now.</summary>
         public bool CanConvertLastSegment
@@ -413,6 +432,9 @@ namespace KeyFlow
             if (_disposed) return;
             _disposed = true;
             Uninstall();
+            // v0.15: ForegroundMonitor owns the UIA probe; disposing it stops the KeyFlow-UIA
+            // MTA worker thread (CachedContextProbe forwards IDisposable to the real probe).
+            _foreground.Dispose();
         }
 
         // ------------------------------------------------------------------
@@ -593,19 +615,31 @@ namespace KeyFlow
             // punctuation
             if (!_buffer.IsEmpty)
             {
+                string beforeDotText = _buffer.Text;
+                string beforeDotLayout = _buffer.StartLayout;
                 // optional soft terminator, evaluated together with the word so that e.g.
                 // an EN-layout '&' typed for a RU '?' is converted too
                 if (_config.EvaluateOnPunctuation)
                 {
                     bool suppressed = EvaluateAndMaybeCorrect(layout, ch, true, hwnd, processOverride, "");
+                    LastSegmentRecord afterEval = _segment.Last;
+                    if (afterEval != null && afterEval.Text != null)
+                    {
+                        beforeDotText = afterEval.Text;
+                        beforeDotLayout = afterEval.Layout;
+                    }
                     _buffer.Reset();
                     if (ch == '.') _dotPendingMs = nowMs; else _dotPendingMs = 0;
                     _wordAfterDot = false;
+                    _dotPrevLatin = ch == '.' && beforeDotLayout == LayoutMap.En
+                                    && DomainSuffix.IsLatinHostLabel(beforeDotText);
                     return suppressed;
                 }
                 _buffer.Reset();
                 _dotPendingMs = (ch == '.') ? nowMs : 0;
                 _wordAfterDot = false;
+                _dotPrevLatin = ch == '.' && beforeDotLayout == LayoutMap.En
+                                && DomainSuffix.IsLatinHostLabel(beforeDotText);
                 return false;
             }
             // Empty buffer: the punctuation starts a run. Remember it (and any punctuation
@@ -628,6 +662,7 @@ namespace KeyFlow
             _segment.Record(hwnd, leadText, leadLayout, "", leadNow);
             _dotPendingMs = 0;
             _wordAfterDot = false;
+            _dotPrevLatin = false;
             return false;
         }
 
@@ -652,11 +687,14 @@ namespace KeyFlow
         {
             _dotPendingMs = 0;
             _wordAfterDot = false;
+            _dotPrevLatin = false;
         }
 
         /// <summary>Evaluate the buffered word on a terminator, apply a confident correction in
         /// active mode, and remember the resulting segment for the double-Shift toggle.
-        /// Returns true when the original punctuation keystroke must be suppressed.</summary>
+        /// Returns true when the original punctuation keystroke must be suppressed.
+        /// v0.15: the rule chain lives in CorrectionEngine.Plan(); this method builds the
+        /// request, executes the returned plan via the corrector/segment and updates counters.</summary>
         private bool EvaluateAndMaybeCorrect(string layout, char punctuation, bool hasPunctuation,
                                             IntPtr hwnd, string processOverride, string separator)
         {
@@ -688,194 +726,94 @@ namespace KeyFlow
 
             string leadLayout;
             string lead = PunctuationLead(hwnd, Now(), out leadLayout);
-
-            // ---- v0.11: stuck Shift ("SLovo" -> "Slovo"), ALWAYS before the layout decision.
-            // The case fix is decided against the CURRENT layout's 30k dictionary (the word is
-            // not reprinted blindly); the layout conversion below then converts the already
-            // case-fixed text, so one retype can carry both changes.  The other order would
-            // have to decide the case against the OTHER layout's dictionary and would retype
-            // twice.  Covered by --selftest ("case fix + layout conversion in one plan"). ----
             string bufferText = _buffer.Text;
-            string caseFixed = null;
-            if (_config.FixStuckShift && bufferText.Length > 0)
-                caseFixed = StuckShift.Suggest(bufferText, layout, _detector.IsKnownWord);
-            string typedCore = caseFixed != null ? caseFixed : bufferText;
-            string typed = hasPunctuation ? typedCore + punctuation : typedCore;
-
-            // ---- v0.11: pinned-by-user. A manual double-Shift toggle pins its result for
-            // 10 s; the very next terminator that evaluates exactly the toggled text in the
-            // same window must NOT auto-convert it again (the detector would re-apply the same
-            // wrong verdict -- the reported bug: toggle "next" -> "tuche", press Enter, and the
-            // word was converted back to "next"). One-shot: any terminator consumes the pin. ----
-            if (_pinnedValid)
-            {
-                long pinAge = Now() - _pinnedMs;
-                bool pinned = hwnd == _pinnedHwnd && pinAge >= 0 && pinAge <= PinLifetimeMs
-                              && string.Equals(typed, _pinnedText, StringComparison.Ordinal);
-                ClearPin();
-                if (pinned)
-                {
-                    PinnedSkips++;
-                    if (_config.LogDecisions)
-                        Logger.Write("auto-conversion skipped: the word was toggled manually (pinned-by-user)"
-                                     + " typed=" + Quote(typed) + " layout=" + layout);
-                    // keep the segment so a further double-Shift still toggles the same text
-                    _segment.Record(hwnd, typed, layout, separator, Now(), lead, layout);
-                    return false;
-                }
-            }
-
-            // ---- v0.12: substitutions (text expansion). An explicit user template is checked
-            // BEFORE the stuck-Shift fix and the statistical layout decision: if a rule matches,
-            // the template wins and the word is never layout-converted.  The trigger is matched
-            // against the RAW typed buffer, so the case fix cannot change what the user typed.
-            // Triggers are single words (the word buffer holds one word); the terminator
-            // keystroke itself is not consumed, so the trailing space/punctuation still lands. ----
-            if (_config.SubstitutionsEnabled && bufferText.Length > 0)
-            {
-                SubstitutionRule substituteRule = Substitutions.FindMatch(_config.SubstitutionRules, bufferText);
-                if (substituteRule != null)
-                {
-                    SubstitutionResult substitute = Substitutions.Apply(substituteRule, _config.SubstitutionMarker);
-                    string substituteProc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
-                    string substituteInfo = "app=" + (substituteProc == null ? "?" : substituteProc)
-                                          + " layout=" + layout + " typed=" + Quote(bufferText)
-                                          + " trigger=" + Quote(substituteRule.Trigger)
-                                          + " replacement=" + Quote(substitute.Text)
-                                          + " cursorBack=" + substitute.CursorBack;
-                    if (_config.Mode != AppConfig.ModeActive)
-                    {
-                        if (_config.LogDecisions)
-                            Logger.Write("monitor " + substituteInfo + " action=would-substitute");
-                        _segment.Record(hwnd, typed, layout, separator, Now(), lead, layout);
-                    }
-                    else
-                    {
-                        _corrector.Substitute(bufferText.Length, substitute.Text, substitute.CursorBack);
-                        SubstitutionsApplied++;
-                        // The template is not a layout-typed word: a double-Shift gesture must
-                        // not convert it back (the caret may even sit inside it after a marker).
-                        _segment.Invalidate();
-                        Logger.Write("active " + substituteInfo + " action=substitute backspaces=" + bufferText.Length);
-                    }
-                    // the punctuation/terminator keystroke is still typed by the application
-                    return false;
-                }
-            }
-
-            // ---- v0.14: domain suffix after a dot ("reg.ru" must stay "reg.ru", not "reg.\u043a\u0433").
-            // The word before the dot was evaluated together with it ("reg."), so the last segment
-            // ends with '.' and has no separator; the current word started right after it.
-            // If the token (without trailing punctuation / case fix) is already a TLD -> keep;
-            // if the OTHER layout gives a TLD (typing r-u in the RU layout gives "\u043a\u0433") -> convert. ----
-            Decision d = null;
-            string domainText = _buffer.Text;
-            bool afterDot = _wordAfterDot;
-            _wordAfterDot = false;
-            if (afterDot && DomainSuffix.LooksLikeSuffix(domainText))
-            {
-                string domainLower = domainText.ToLowerInvariant();
-                string domainOther = LayoutMap.Other(layout);
-                string domainConverted = LayoutMap.Convert(domainText, layout, domainOther);
-                if (DomainSuffix.IsTld(domainLower))
-                {
-                    d = new Decision();
-                    d.Convert = false;
-                    d.Typed = typed;
-                    d.Converted = domainConverted;
-                    d.Layout = layout;
-                    d.TargetLayout = domainOther;
-                    d.Diff = 0;
-                    d.Letters = LayoutMap.LetterCount(typed, layout);
-                    d.Reason = "domain-tld";
-                }
-                else if (!string.Equals(domainConverted, domainText, StringComparison.Ordinal)
-                         && DomainSuffix.IsTld(domainConverted.ToLowerInvariant()))
-                {
-                    d = new Decision();
-                    d.Convert = true;
-                    d.Typed = typed;
-                    d.Converted = domainConverted;
-                    d.Layout = layout;
-                    d.TargetLayout = domainOther;
-                    d.Diff = 0;
-                    d.Letters = LayoutMap.LetterCount(typed, layout);
-                    d.Reason = "domain-tld-convert";
-                }
-            }
-            if (d == null) d = _detector.Decide(typed, layout);
-            else DomainContextHits++;
-            Decisions++;
             string proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
-            string caseInfo = caseFixed == null ? ""
-                            : " case-fixed=" + Quote(bufferText) + "->" + Quote(caseFixed);
-            string baseInfo = "app=" + (proc == null ? "?" : proc) + " layout=" + layout
-                            + " typed=" + Quote(typed) + " diff=" + d.Diff.ToString("0.00")
-                            + " letters=" + d.Letters + " reason=" + d.Reason + caseInfo;
 
-            string finalText = typed;
-            string finalLayout = layout;
-            bool autoConverted = false;
-            bool suppressPunctuation = false;
-            bool leadIncluded = false;
+            // v0.15: the rule chain (pin -> substitutions -> domain -> stuck Shift -> detector)
+            // lives in CorrectionEngine.Plan(); this method only executes the returned plan.
+            CorrectionRequest request = new CorrectionRequest();
+            request.Layout = layout;
+            request.BufferText = bufferText;
+            request.Lead = lead;
+            request.LeadLayout = leadLayout;
+            request.Punctuation = punctuation;
+            request.HasPunctuation = hasPunctuation;
+            request.Separator = separator;
+            request.Hwnd = hwnd;
+            request.ProcessName = proc;
+            request.NowMs = Now();
+            request.WordAfterDot = _wordAfterDot;
+            request.PrevLatin = _dotPrevLatin;
+            request.PinValid = _pinnedValid;
+            request.PinText = _pinnedText;
+            request.PinLayout = _pinnedLayout;
+            request.PinHwnd = _pinnedHwnd;
+            request.PinMs = _pinnedMs;
+            request.Active = _config.Mode == AppConfig.ModeActive;
+            request.LogDecisions = _config.LogDecisions;
+            CorrectionPlan plan = _engine.Plan(request);
 
-            bool active = _config.Mode == AppConfig.ModeActive;
-            if (!active)
+            // one-shot context: both the dot context and a valid pin are consumed by this terminator
+            _wordAfterDot = false;
+            _dotPrevLatin = false;
+            if (_pinnedValid) ClearPin();
+
+            if (plan.Action == CorrectionAction.Substitute)
             {
-                if (_config.LogDecisions)
-                    Logger.Write("monitor " + baseInfo + " action=" + (d.Convert ? "would-convert -> " + Quote(d.Converted) : "keep"));
-            }
-            else if (!d.Convert)
-            {
-                // v0.11: stuck Shift only -- the layout stays, only the case is reprinted.
-                if (caseFixed != null && bufferText.Length <= _config.MaxAutoRetypeLength)
+                if (!request.Active)
                 {
-                    _corrector.Retype(bufferText.Length, caseFixed, layout);
+                    _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, layout);
+                }
+                else
+                {
+                    _corrector.Substitute(bufferText.Length, plan.SubstituteText, plan.SubstituteCursorBack);
+                    SubstitutionsApplied++;
+                    _segment.Invalidate();
+                    Logger.Write("active " + plan.SubstituteInfo + " action=substitute backspaces=" + bufferText.Length);
+                }
+                return false;
+            }
+            if (plan.Action == CorrectionAction.Pinned)
+            {
+                PinnedSkips++;
+                // keep the segment so a further double-Shift still toggles the same text
+                _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, layout);
+                return false;
+            }
+            Decisions++;
+            if (plan.DomainRuleHit) DomainContextHits++;
+            if (request.Active)
+            {
+                if (plan.Action == CorrectionAction.CaseFix)
+                {
+                    // v0.11: stuck Shift only -- the layout stays, only the case is reprinted.
+                    _corrector.Retype(bufferText.Length, plan.FinalText, layout);
                     CaseFixes++;
                     if (_config.LogDecisions)
-                        Logger.Write("active " + baseInfo + " action=case-fix -> " + Quote(caseFixed)
+                        Logger.Write("active " + plan.BaseInfo + " action=case-fix -> " + Quote(plan.FinalText)
                                      + " backspaces=" + bufferText.Length);
                 }
-                else if (_config.LogDecisions) Logger.Write("active " + baseInfo + " action=keep");
+                else if (plan.Action == CorrectionAction.Convert)
+                {
+                    _corrector.Retype(plan.Backspaces, plan.FinalText, plan.FinalLayout);
+                    Corrections++;
+                    Logger.Write("active " + plan.BaseInfo + " action=convert -> " + Quote(plan.FinalText)
+                                 + " backspaces=" + plan.Backspaces + " targetLayout=" + plan.FinalLayout
+                                 + (plan.LeadIncluded ? " lead=" + Quote(lead) : ""));
+                }
             }
-            else if (lead.Length + typed.Length > _config.MaxAutoRetypeLength)
-            {
-                if (_config.LogDecisions)
-                    Logger.Write("active " + baseInfo + " action=skip-too-long (" + typed.Length + " > " + _config.MaxAutoRetypeLength + ")");
-            }
-            else
-            {
-                // The application currently holds [leading punctuation +] _buffer.Text (the
-                // punctuation keystroke has not reached it yet). Replace that whole prefix with
-                // the converted text: a leading symbol may itself be a shifted letter of the
-                // other layout (e.g. '>' physically is RU 'Ю'), so it must be converted too.
-                string leadConverted = lead.Length == 0 ? ""
-                                     : LayoutMap.Convert(lead, leadLayout ?? layout, d.TargetLayout);
-                int backspaces = lead.Length + _buffer.Length;
-                _corrector.Retype(backspaces, leadConverted + d.Converted, d.TargetLayout);
-                Corrections++;
-                autoConverted = true;
-                suppressPunctuation = hasPunctuation;
-                leadIncluded = lead.Length > 0;
-                finalText = leadConverted + d.Converted;
-                finalLayout = d.TargetLayout;
-                Logger.Write("active " + baseInfo + " action=convert -> " + Quote(finalText)
-                             + " backspaces=" + backspaces + " targetLayout=" + d.TargetLayout
-                             + (leadIncluded ? " lead=" + Quote(lead) : ""));
-            }
-
             // Remember what is now in the document: this is what the double-Shift toggle
             // will convert (and exactly revert) later.  Works in monitor mode too.
             // v0.8: also remember whether this was an AUTO-correction and what the user
             // had typed, so an immediate undo can teach the word (learnedWords).
-            _segment.Record(hwnd, finalText, finalLayout, separator, Now(),
-                            leadIncluded ? "" : lead, layout,
-                            autoConverted, typed, layout);
+            _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(),
+                            plan.LeadIncluded ? "" : lead, layout,
+                            plan.AutoConverted, plan.Typed, layout);
             // Suppress the original punctuation keystroke ONLY when we have already typed the
             // converted text ourselves (it includes the punctuation). Otherwise the keystroke
             // must reach the application, or the symbol would vanish (regression fixed in 0.7).
             // A pure case fix never suppresses the punctuation key: it is typed by the app.
-            return suppressPunctuation;
+            return plan.SuppressPunctuation;
         }
 
         // ------------------------------------------------------------------
@@ -1099,10 +1037,15 @@ namespace KeyFlow
             _detector.SyncFromConfig(_config);
             LearnedWords++;
             Logger.Write("learned: '" + key + "' will not be auto-converted again");
-            if (WordLearned != null)
+            Action<string> learnedHandler = WordLearned;
+            if (learnedHandler != null)
             {
-                try { WordLearned(key); }
-                catch (Exception ex) { Logger.Error("word-learned", ex); }
+                string learnedKey = key;
+                PostEvent(delegate
+                {
+                    try { learnedHandler(learnedKey); }
+                    catch (Exception ex) { Logger.Error("word-learned", ex); }
+                });
             }
         }
 
@@ -1275,10 +1218,15 @@ namespace KeyFlow
             _config.Normalize();
             _detector.SyncFromConfig(_config);
             Logger.Write("added to dictionary: '" + word + "'");
-            if (WordAddedToDictionary != null)
+            Action<string> addedHandler = WordAddedToDictionary;
+            if (addedHandler != null)
             {
-                try { WordAddedToDictionary(word); }
-                catch (Exception ex) { Logger.Error("word-added", ex); }
+                string addedWord = word;
+                PostEvent(delegate
+                {
+                    try { addedHandler(addedWord); }
+                    catch (Exception ex) { Logger.Error("word-added", ex); }
+                });
             }
             return word;
         }
@@ -1296,21 +1244,12 @@ namespace KeyFlow
         private bool IsGameForeground(IntPtr hwnd, string processOverride)
         {
             string proc, reason;
-            return IsGameForeground(hwnd, processOverride, out proc, out reason);
+            return _foreground.IsGameForeground(hwnd, processOverride, out proc, out reason);
         }
 
         private bool IsGameForeground(IntPtr hwnd, string processOverride, out string proc, out string reason)
         {
-            proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
-            reason = null;
-            if (!_config.GameAutoDetect || proc == null) return false;
-            if (!_game.IsGame(hwnd, proc, out reason)) return false;
-            if (_game.ShouldLogOnce(proc))
-            {
-                Logger.Write("game detected: app=" + proc + " reason=" + reason
-                             + " -> auto-correction skipped for this app");
-            }
-            return true;
+            return _foreground.IsGameForeground(hwnd, processOverride, out proc, out reason);
         }
 
         // ------------------------------------------------------------------
@@ -1345,87 +1284,31 @@ namespace KeyFlow
         }
 
         // ------------------------------------------------------------------
-        //  v0.9: UI Automation context snapshot (timer writes, hook reads)
+        //  v0.9: UI Automation context snapshot -- now in ForegroundMonitor (v0.15)
         // ------------------------------------------------------------------
         /// <summary>Timer entry point: refresh the cached UIA snapshot for the foreground
-        /// window, rate-limited to ContextRefreshMs. Returns true when the probe was asked.
-        /// NEVER call this from the hook thread (the probe may block up to uiaTimeoutMs).</summary>
+        /// window (rate-limited). The implementation lives in ForegroundMonitor; the hook
+        /// never calls the probe, it only reads the published snapshot.</summary>
         internal bool RefreshContextSnapshot(IntPtr hwnd, long nowMs)
         {
-            if (!_config.Enabled) return false;   // nothing is converted while disabled
-            if (!_config.UiaEnabled) return false;
-            if (string.Equals(_config.UiaGating, AppConfig.UiaGatingOff, StringComparison.Ordinal)) return false;
-            if (hwnd == IntPtr.Zero) return false;
-            if (_contextValid && hwnd == _contextHwnd && nowMs - _contextUpdatedMs >= 0
-                && nowMs - _contextUpdatedMs < ContextRefreshMs)
-                return false;
-            ContextInfo info;
-            try { info = _contextProbe.Get(hwnd); }
-            catch (Exception ex)
-            {
-                Logger.Error("uia-probe", ex);
-                info = ContextInfo.Unavailable("probe exception");
-            }
-            if (info == null) info = ContextInfo.Unavailable("probe returned null");
-            // Publish: the ContextInfo object is fully built first, then the reference is
-            // replaced. A racing hook reader therefore sees either the old or the new
-            // snapshot; a half-updated (hwnd mismatch) state is treated as unavailable.
-            _contextSnapshot = info;
-            _contextHwnd = hwnd;
-            _contextUpdatedMs = nowMs;
-            _contextValid = true;
-            return true;
+            return _foreground.RefreshContextSnapshot(hwnd, nowMs);
         }
 
         /// <summary>Timer convenience overload (uses the pipeline clock).</summary>
         internal void RefreshContextSnapshot(IntPtr hwnd)
         {
-            RefreshContextSnapshot(hwnd, Now());
+            _foreground.RefreshContextSnapshot(hwnd, Now());
         }
 
         private void ResetContextSnapshot()
         {
-            _contextSnapshot = null;
-            _contextHwnd = IntPtr.Zero;
-            _contextValid = false;
-            _contextUpdatedMs = 0;
-            _uiaBlockedHwnd = IntPtr.Zero;
-            _uiaBlockedReason = null;
+            _foreground.ResetContextSnapshot();
         }
 
-        /// <summary>True when the published UIA snapshot forbids conversion for hwnd.
-        /// O(1) and lock-free for the hook: it only reads the snapshot, NEVER UIA.</summary>
+        /// <summary>True when the published UIA snapshot forbids conversion for hwnd.</summary>
         private bool IsContextBlocked(IntPtr hwnd, string where)
         {
-            if (!_config.Enabled) return false;
-            if (!_config.UiaEnabled) return false;
-            string gating = _config.UiaGating;
-            if (gating == AppConfig.UiaGatingOff) return false;
-            ContextInfo info = _contextSnapshot;
-            if (info == null || !_contextValid || hwnd != _contextHwnd) return false;
-            if (!info.Available) return false; // fallback: exact pre-0.9 behavior
-            string reason = null;
-            if (info.IsPassword) reason = "password field";
-            else if (gating == AppConfig.UiaGatingFull && !info.IsEditable) reason = "non-editable control";
-            if (reason == null) return false;
-            LogContextBlock(hwnd, info, reason, where);
-            return true;
-        }
-
-        /// <summary>One log line per (window, reason) transition: typing in a password field
-        /// must not flood the log. Also feeds the ContextBlocks counter.</summary>
-        private void LogContextBlock(IntPtr hwnd, ContextInfo info, string reason, string where)
-        {
-            if (_uiaBlockedHwnd == hwnd && string.Equals(_uiaBlockedReason, reason, StringComparison.Ordinal))
-                return;
-            _uiaBlockedHwnd = hwnd;
-            _uiaBlockedReason = reason;
-            ContextBlocks++;
-            Logger.Write("uia: conversion blocked (" + reason + ") hwnd=" + hwnd.ToInt64().ToString("X")
-                + " control=" + (info.ControlTypeName == null ? "?" : info.ControlTypeName)
-                + " framework=" + (info.FrameworkId == null ? "?" : info.FrameworkId)
-                + " at " + where
-                + (info.Reason == null ? "" : " probe=" + info.Reason));
+            return _foreground.IsContextBlocked(hwnd, where);
         }
 
         /// <summary>Context changed (focus): the remembered segment is no longer convertible.</summary>
@@ -1435,7 +1318,7 @@ namespace KeyFlow
             if (!_buffer.IsEmpty || _pinnedValid)
                 Logger.Write("state reset: focus changed (buffer=" + Quote(_buffer.Text)
                              + " pin=" + _pinnedValid + ")");
-            _processNames.Clear();
+            _foreground.ClearProcessCache();
             _buffer.Reset();
             _segment.Invalidate();
             _pendingToggle = false;
@@ -1473,22 +1356,7 @@ namespace KeyFlow
 
         private string ProcessNameForWindow(IntPtr hwnd)
         {
-            if (hwnd == IntPtr.Zero) return null;
-            uint pid;
-            Native.GetWindowThreadProcessId(hwnd, out pid);
-            if (pid == 0) return null;
-            string name;
-            if (_processNames.TryGetValue(pid, out name)) return name;
-            try
-            {
-                using (Process p = Process.GetProcessById((int)pid))
-                {
-                    name = p.ProcessName + ".exe";
-                }
-            }
-            catch { name = null; }
-            if (name != null && _processNames.Count < 512) _processNames[pid] = name;
-            return name;
+            return _foreground.ProcessNameForWindow(hwnd);
         }
 
         private static bool IsModifierKey(int vk)

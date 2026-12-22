@@ -87,7 +87,7 @@ namespace KeyFlow
     /// <summary>Small thread-safe (hwnd, time) cache in front of any probe: the polling
     /// timer may call every 100 ms, but the underlying probe (UIA) is only asked when
     /// the cached answer is older than ~300 ms or the window changed.</summary>
-    public sealed class CachedContextProbe : IContextProbe
+    public sealed class CachedContextProbe : IContextProbe, IDisposable
     {
         public const int DefaultTtlMs = 300;
 
@@ -116,7 +116,25 @@ namespace KeyFlow
 
         private static long SystemClock()
         {
-            return (long)Environment.TickCount;
+            // v0.15: monotonic milliseconds. Environment.TickCount is a 32-bit int that
+            // wraps to negative after 24.9 days of uptime (Fast Startup makes that common).
+            return MonotonicMs();
+        }
+
+        /// <summary>v0.15: monotonic millisecond clock (Stopwatch based, never wraps in practice).</summary>
+        internal static long MonotonicMs()
+        {
+            return Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency;
+        }
+
+        /// <summary>v0.15: release the wrapped probe (the UIA MTA worker thread) with the cache.</summary>
+        public void Dispose()
+        {
+            IDisposable inner = _inner as IDisposable;
+            if (inner != null)
+            {
+                try { inner.Dispose(); } catch { }
+            }
         }
 
         public ContextInfo Get(IntPtr hwnd)

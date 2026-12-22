@@ -14,6 +14,8 @@ namespace KeyFlow
         private readonly ModelSet _models;
         private readonly KeyboardPipeline _pipeline;
         private readonly HotkeyWindow _hotkeys;
+        // v0.15: hidden control used only as a message-loop marshaler (Control.BeginInvoke)
+        private readonly Control _uiMarshal = new Control();
         private NotifyIcon _tray;
         private ContextMenuStrip _menu;
         private Timer _timer;
@@ -37,7 +39,24 @@ namespace KeyFlow
             _detector = detector;
             _models = models;
 
+            LayoutMap.RefreshInstalledLayouts();   // v0.15: Other(layout) picks a really installed layout
             _pipeline = new KeyboardPipeline(config, detector);
+            // v0.15: config save + balloon after learning must run on the UI loop, NOT inside
+            // the keyboard hook (that was synchronous disk I/O in the LL hook callback).
+            IntPtr marshalHandle = _uiMarshal.Handle;
+            _pipeline.SetUiDispatcher(delegate(Action action)
+            {
+                try
+                {
+                    if (_uiMarshal.IsHandleCreated && !_uiMarshal.IsDisposed)
+                    {
+                        _uiMarshal.BeginInvoke((MethodInvoker)delegate { action(); });
+                        return;
+                    }
+                }
+                catch { }
+                action();
+            });
             _pipeline.WordLearned += delegate(string word) { OnWordLearned(word); };
             _pipeline.WordAddedToDictionary += delegate(string word) { OnWordAddedToDictionary(word); };
             _hotkeys = new HotkeyWindow();
@@ -141,7 +160,13 @@ namespace KeyFlow
         {
             try { _pipeline.CheckFocusAndMouse(); }
             catch (Exception ex) { Logger.Error("timer", ex); }
+            // v0.15: layouts come and go (Win+Space adds/removes them): refresh the cached
+            // installed-layout list about once a second, cheap Win32 call.
+            try { if ((++_layoutTick % 10) == 0) LayoutMap.RefreshInstalledLayouts(); }
+            catch { }
         }
+
+        private int _layoutTick;
 
         private void RefreshMenu()
         {
@@ -422,6 +447,7 @@ namespace KeyFlow
             _config.CopyFrom(updated);
             _config.Save(AppConfig.EffectiveConfigPath);
             Logger.Enabled = _config.LogDecisions;
+            Logger.RedactText = _config.RedactText;
             AppConfig.SetAutostart(_config.Autostart);
             _hotkeys.RegisterHotkeys(_config);
             // v0.8: CopyFrom replaces the word lists, re-point the detector at the new instances
@@ -489,6 +515,7 @@ namespace KeyFlow
             _exiting = true;
             Logger.Write("exit requested");
             Cleanup();
+            Logger.Flush();   // v0.15: the log is written asynchronously -- drain it before exiting
             ExitThread();
         }
 
@@ -497,6 +524,7 @@ namespace KeyFlow
             try { if (_timer != null) _timer.Stop(); } catch { }
             try { if (_pipeline != null) _pipeline.Dispose(); } catch (Exception ex) { Logger.Error("pipeline-dispose", ex); }
             try { if (_hotkeys != null) _hotkeys.Dispose(); } catch (Exception ex) { Logger.Error("hotkeys-dispose", ex); }
+            try { _uiMarshal.Dispose(); } catch { }
             try
             {
                 if (_tray != null)

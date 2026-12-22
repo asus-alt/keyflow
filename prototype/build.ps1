@@ -13,8 +13,17 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File build.ps1            # build both + selftest via CLI
 #   powershell -ExecutionPolicy Bypass -File build.ps1 -SkipTests # build only
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -Package   # build + selftest + assemble
+#                                                                 # dist\KeyFlow-portable and its zip
+#
+# v0.15: -Package replaces the old manual copy into dist\KeyFlow-portable. It copies the
+# freshly built exes, model, testdata and tools/portable files, regenerates the default
+# config.json with the new binary (schema v11: logDecisions=false, redactText=true),
+# checks that the packaged --help reports this version and that the packaged selftest
+# passes, and only then writes dist\KeyFlow-portable-<version>.zip.
 param(
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$Package
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -83,4 +92,39 @@ if (-not $SkipTests) {
     Write-Host "selftest exit code: $code"
     if ($code -ne 0) { throw "selftest failed with exit code $code" }
 }
+
+if ($Package) {
+    $appInfo = Get-Content (Join-Path $src 'AppInfo.cs') -Raw
+    if ($appInfo -notmatch 'Version\s*=\s*"([^"]+)"') { throw 'AppInfo.Version not found' }
+    $version = $Matches[1]
+    Write-Host ''
+    Write-Host ("Packaging KeyFlow-portable-{0} ..." -f $version)
+    $repoRoot = Split-Path -Parent $root
+    $distRoot = Join-Path $repoRoot 'dist'
+    $portable = Join-Path $distRoot 'KeyFlow-portable'
+    foreach ($d in @($portable, (Join-Path $portable 'model'), (Join-Path $portable 'testdata'))) {
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+    }
+    Copy-Item $guiExe, $cliExe -Destination $portable -Force
+    Copy-Item (Join-Path $root 'model\model.bin.gz') -Destination (Join-Path $portable 'model') -Force
+    $modelInfo = Join-Path $root 'model\model_info.json'
+    if (Test-Path $modelInfo) { Copy-Item $modelInfo -Destination (Join-Path $portable 'model') -Force }
+    Copy-Item (Join-Path $root 'testdata\*.tsv') -Destination (Join-Path $portable 'testdata') -Force
+    Copy-Item (Join-Path $repoRoot 'tools\portable\*.cmd') -Destination $portable -Force
+    # ASCII-only script: find the Russian-named README by wildcard (PowerShell 5.1 reads BOM-less scripts as ANSI)
+    Get-ChildItem (Join-Path $repoRoot 'tools\portable') -Filter 'README-*.txt' | Copy-Item -Destination $portable -Force
+    # Default config template written by the NEW binary: schema v11 defaults (logDecisions=false, redactText=true).
+    & $cliExe --write-default-config (Join-Path $portable 'config.json') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'could not generate the default config for the portable folder' }
+    # Verify the packaged copy, not only prototype\bin.
+    $distHelp = (& (Join-Path $portable 'KeyFlow-cli.exe') --help | Out-String)
+    if ($distHelp -notmatch [regex]::Escape($version)) { throw "packaged --help does not mention version $version" }
+    & (Join-Path $portable 'KeyFlow-cli.exe') --selftest | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'packaged selftest failed' }
+    $zip = Join-Path $distRoot ("KeyFlow-portable-{0}.zip" -f $version)
+    if (Test-Path $zip) { Remove-Item $zip -Force }
+    Compress-Archive -Path $portable -DestinationPath $zip -CompressionLevel Optimal
+    Write-Host ("Packaged: {0} ({1} bytes)" -f $zip, (Get-Item $zip).Length)
+}
+
 Write-Host "Done."
