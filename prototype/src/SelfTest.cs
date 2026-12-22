@@ -205,6 +205,86 @@ namespace KeyFlow
         }
     }
 
+    /// <summary>v0.15.1: fake clipboard model with text + a non-text ("image") payload.
+    /// SetText and Ctrl+C replace everything; Capture/Restore snapshot and put back BOTH
+    /// formats.  The real clipboard is never touched.</summary>
+    internal sealed class FakeSelectionClipboard
+    {
+        public const string ImageFormat = "KeyFlowSelftest.Image";
+        public string Text;
+        public string Image;
+        public int Sequence = 100;
+        public int Captures;
+        public int Restores;
+        public string SelectionToCopy;
+        public bool Pasted;
+        public string PastedText;
+
+        public FakeSelectionClipboard(string text, string image)
+        {
+            Text = text;
+            Image = image;
+        }
+
+        public ClipboardBackup Capture()
+        {
+            Captures++;
+            ClipboardBackup backup = new ClipboardBackup();
+            backup.WasEmpty = Text == null && Image == null;
+            if (!backup.WasEmpty)
+            {
+                DataObject data = new DataObject();
+                if (Text != null) data.SetData(DataFormats.UnicodeText, false, Text);
+                if (Image != null) data.SetData(ImageFormat, false, Image);
+                backup.Data = data;
+            }
+            return backup;
+        }
+
+        public bool Restore(ClipboardBackup backup)
+        {
+            Restores++;
+            if (backup == null) return false;
+            if (backup.WasEmpty || backup.Data == null)
+            {
+                Text = null;
+                Image = null;
+                return true;
+            }
+            Text = backup.Data.GetDataPresent(DataFormats.UnicodeText, false)
+                ? backup.Data.GetData(DataFormats.UnicodeText, false) as string : null;
+            Image = backup.Data.GetDataPresent(ImageFormat, false)
+                ? backup.Data.GetData(ImageFormat, false) as string : null;
+            return true;
+        }
+
+        public string GetText() { return Text; }
+
+        public bool SetText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            Text = text;
+            Image = null;
+            return true;
+        }
+
+        public uint GetSequence() { return (uint)Sequence; }
+
+        public void CopyChord()
+        {
+            Text = SelectionToCopy;
+            Image = null;
+            Sequence++;
+        }
+
+        public void PasteChord()
+        {
+            Pasted = true;
+            PastedText = Text;
+        }
+
+        public void Sleep(int ms) { }
+    }
     internal static class SelfTest
     {
         private static int _checks;
@@ -2354,39 +2434,68 @@ namespace KeyFlow
             Check(pipeCcPwd.CycleSelectionCase(pwdSel, ccPwdHwnd, null) == null && pwdSel.Reads == 0,
                   "case cycle: a password field is refused (UIA gating)", "");
 
-            // (e) ClipboardSelectionAccessor: Ctrl+C / Ctrl+V + clipboard save/restore,
-            //     exercised with a fake clipboard and fake chords (the real one is never touched)
-            string fakeClipboard = "user clipboard";
-            string fakeSelection = "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440";
-            int fakeSeq = 100;
-            bool fakePaste = false;
+            // (e) ClipboardSelectionAccessor: Ctrl+C / Ctrl+V + FULL clipboard snapshot/restore
+            //     (v0.15.1: text and non-text formats), exercised with a fake clipboard and fake
+            //     chords (the real clipboard is never touched)
+            FakeSelectionClipboard fakeClip = new FakeSelectionClipboard("user clipboard", "original-image");
+            fakeClip.SelectionToCopy = "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440";
             ClipboardSelectionAccessor fakeAcc = new ClipboardSelectionAccessor(
-                delegate { return fakeClipboard; },
-                delegate(string text) { fakeClipboard = text; return true; },
-                delegate { return (uint)fakeSeq; },
-                delegate { fakeClipboard = fakeSelection; fakeSeq++; },
-                delegate { fakePaste = true; fakeSelection = fakeClipboard; },
-                delegate(int ms) { });
+                new Func<ClipboardBackup>(fakeClip.Capture),
+                new Func<ClipboardBackup, bool>(fakeClip.Restore),
+                new Func<string>(fakeClip.GetText),
+                new Func<string, bool>(fakeClip.SetText),
+                new Func<uint>(fakeClip.GetSequence),
+                new Action(fakeClip.CopyChord),
+                new Action(fakeClip.PasteChord),
+                new Action<int>(fakeClip.Sleep));
             string accError;
             string accRead = fakeAcc.Read(out accError);
             CheckEq(accRead, "\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440", "case accessor: Ctrl+C copies the current selection");
-            Check(accError == null && fakeClipboard == "user clipboard",
-                  "case accessor: after Read the user clipboard is restored immediately", fakeClipboard);
+            Check(accError == null && fakeClip.Captures == 1 && fakeClip.Text == "user clipboard" && fakeClip.Image == "original-image",
+                  "case accessor: after Read the FULL user clipboard is restored immediately (text + image)",
+                  "text=" + Show(fakeClip.Text) + " image=" + Show(fakeClip.Image) + " captures=" + fakeClip.Captures);
             bool accWrite = fakeAcc.Write("\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440", out accError);
-            Check(accWrite && fakePaste && fakeSelection == "\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440",
-                  "case accessor: Write pastes the new text over the selection", fakeSelection);
-            Check(fakeClipboard == "user clipboard", "case accessor: the user clipboard is RESTORED after the paste",
-                  fakeClipboard);
-            int fakeSeq2 = 7;
+            Check(accWrite && fakeClip.Pasted && fakeClip.PastedText == "\u041F\u0440\u0438\u0432\u0435\u0442 \u041C\u0438\u0440",
+                  "case accessor: Write pastes the new text over the selection", Show(fakeClip.PastedText));
+            Check(fakeClip.Text == "user clipboard" && fakeClip.Image == "original-image" && fakeClip.Restores == 2,
+                  "case accessor: after Write the FULL clipboard is restored (the image is not lost)",
+                  "text=" + Show(fakeClip.Text) + " image=" + Show(fakeClip.Image) + " restores=" + fakeClip.Restores);
+
+            // an originally EMPTY clipboard must go back to empty, not keep the copied selection
+            FakeSelectionClipboard emptyClip = new FakeSelectionClipboard(null, null);
+            emptyClip.SelectionToCopy = "selected text";
+            ClipboardSelectionAccessor emptyAcc = new ClipboardSelectionAccessor(
+                new Func<ClipboardBackup>(emptyClip.Capture),
+                new Func<ClipboardBackup, bool>(emptyClip.Restore),
+                new Func<string>(emptyClip.GetText),
+                new Func<string, bool>(emptyClip.SetText),
+                new Func<uint>(emptyClip.GetSequence),
+                new Action(emptyClip.CopyChord),
+                new Action(emptyClip.PasteChord),
+                new Action<int>(emptyClip.Sleep));
+            string emptyRead = emptyAcc.Read(out accError);
+            Check(emptyRead == "selected text" && accError == null && emptyClip.Text == null && emptyClip.Image == null,
+                  "case accessor: an originally EMPTY clipboard is restored to empty after Read",
+                  "text=" + Show(emptyClip.Text) + " image=" + Show(emptyClip.Image));
+            bool emptyWrite = emptyAcc.Write("Selected text", out accError);
+            Check(emptyWrite && emptyClip.PastedText == "Selected text" && emptyClip.Text == null && emptyClip.Image == null,
+                  "case accessor: an originally EMPTY clipboard is restored to empty after Write",
+                  "text=" + Show(emptyClip.Text) + " image=" + Show(emptyClip.Image));
+
+            // Ctrl+C copies nothing: Read must return null and still restore what was there before
+            FakeSelectionClipboard noCopyClip = new FakeSelectionClipboard("x", "keep-me");
+            noCopyClip.SelectionToCopy = null;
             ClipboardSelectionAccessor noCopyAcc = new ClipboardSelectionAccessor(
-                delegate { return "x"; },
-                delegate(string text) { return true; },
-                delegate { return (uint)fakeSeq2; },
-                delegate { },
-                delegate { },
-                delegate(int ms) { });
-            Check(noCopyAcc.Read(out accError) == null && accError != null,
-                  "case accessor: when Ctrl+C copies nothing Read returns null with an error", accError);
+                new Func<ClipboardBackup>(noCopyClip.Capture),
+                new Func<ClipboardBackup, bool>(noCopyClip.Restore),
+                new Func<string>(noCopyClip.GetText),
+                new Func<string, bool>(noCopyClip.SetText),
+                new Func<uint>(noCopyClip.GetSequence),
+                new Action(noCopyClip.CopyChord),
+                new Action(noCopyClip.PasteChord),
+                new Action<int>(noCopyClip.Sleep));
+            Check(noCopyAcc.Read(out accError) == null && accError != null && noCopyClip.Text == "x" && noCopyClip.Image == "keep-me",
+                  "case accessor: when Ctrl+C copies nothing Read returns null with an error and restores the clipboard", accError);
 
             // ---- [14/18] game auto-detection ----
             Console.WriteLine();
@@ -3165,10 +3274,10 @@ namespace KeyFlow
                 try { if (Directory.Exists(subTempDir)) Directory.Delete(subTempDir, true); } catch { }
             }
 
-            // ---- [19/19] v0.15: robustness, privacy and performance fixes ---------------
+            // ---- [19/19] v0.15/0.15.1: robustness, privacy and performance fixes ---------------
             Console.WriteLine();
-            Console.WriteLine("[19/19] v0.15: CapsLock, real TLD list, yo scoring, O(1) dictionary, layouts, async log, UI dispatcher, UIA dispose");
-            Mark("v0.15 fixes");
+            Console.WriteLine("[19/19] v0.15/0.15.1: CapsLock, TLD, yo, O(1) dictionary, layouts, log, UI, UIA; full clipboard in Ctrl+Shift+4, weak index keys");
+            Mark("v0.15/0.15.1 fixes");
 
             // (a) CapsLock: IsToggled must use GetKeyState's toggle bit, not GetAsyncKeyState's 'pressed since last call' bit
             bool toggleBit = (Native.GetKeyState(Native.VK_CAPITAL) & 0x0001) != 0;
@@ -3218,6 +3327,18 @@ namespace KeyFlow
             Check(!WordDictionary.ContainsStem(bigWords, "word123xy"), "index: the one-letter prefix tolerance is still exact", "");
             Check(WordDictionary.Contains(bigWords, "WORD42") && !WordDictionary.Contains(bigWords, "word42x"),
                   "index: exact Contains still normalizes and is case-insensitive", "");
+
+            // v0.15.1: the cache uses WEAK keys -- a replaced list must not stay alive forever
+            WeakReference weakIndexKey = SeedWeakIndexKey();
+            for (int g = 0; g < 4 && weakIndexKey.IsAlive; g++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+            Check(!weakIndexKey.IsAlive,
+                  "index: the cache uses weak keys (a list that is no longer referenced is collected)",
+                  weakIndexKey.IsAlive ? "the List<string> is still alive after GC" : "");
 
             // (d) LayoutMap: the conversion target is chosen from the installed layouts
             string[] enUk = new string[] { LayoutMap.En, LayoutMap.Uk };
@@ -3516,6 +3637,16 @@ namespace KeyFlow
             pipeline.HandleKeyDown(vk, shift, false, layout, hwnd, false, proc);
         }
 
+        /// <summary>v0.15.1: a list that was used for a dictionary lookup and is then dropped.
+        /// NoInlining makes the lifetime deterministic for the weak-key cache test.</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static WeakReference SeedWeakIndexKey()
+        {
+            List<string> words = new List<string>();
+            words.Add("ephemeron");
+            Check(WordDictionary.ContainsStem(words, "ephemerons"), "index: weak-key test list is indexed", "");
+            return new WeakReference(words);
+        }
         private static void CheckPlan(RecordingCorrector recorder, int index, int backspaces, string text, string targetLayout, string name)
         {
             bool exists = recorder.Retypes.Count > index;

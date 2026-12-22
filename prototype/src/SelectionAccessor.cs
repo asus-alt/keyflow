@@ -5,6 +5,12 @@
 // ClipboardSelectionAccessor; every low-level primitive (clipboard get/set, clipboard
 // sequence number, the two chords, sleep) is injectable, so --selftest can exercise the
 // complete save/restore logic with a fake clipboard and never touch the real one.
+//
+// v0.15.1: the production accessor snapshots the WHOLE clipboard (ClipboardHelper.Capture)
+// and restores that snapshot after Ctrl+C and after Ctrl+V.  v0.15 switched the other
+// selection hotkeys (Corrector.ConvertSelection / CopySelectionText) to Capture/Restore, but
+// this class still saved only TEXT: an image or copied files were irreversibly replaced by
+// the copied selection.  Both Restore calls now put every captured format back.
 using System;
 using System.Threading;
 
@@ -23,7 +29,7 @@ namespace KeyFlow
         bool Write(string text, out string error);
     }
 
-    /// <summary>Production accessor: Ctrl+C/Ctrl+V plus clipboard save/restore.  The test
+    /// <summary>Production accessor: Ctrl+C/Ctrl+V plus a full clipboard snapshot/restore.  The test
     /// constructor takes injected primitives; the parameterless one uses the real Win32 /
     /// clipboard backend (Corrector + ClipboardHelper).  Only the tray/hotkey path uses the
     /// real one, and only in active mode.</summary>
@@ -35,17 +41,21 @@ namespace KeyFlow
         /// <summary>Time given to the application to process Ctrl+V before the clipboard is restored.</summary>
         public const int PasteSettleMs = 120;
 
+        private readonly Func<ClipboardBackup> _captureClipboard;
+        private readonly Func<ClipboardBackup, bool> _restoreClipboard;
         private readonly Func<string> _getClipboard;
         private readonly Func<string, bool> _setClipboard;
         private readonly Func<uint> _sequence;
         private readonly Action _copyChord;
         private readonly Action _pasteChord;
         private readonly Action<int> _sleep;
-        private string _savedClipboard;
+        private ClipboardBackup _savedBackup;
         private bool _saved;
 
         public ClipboardSelectionAccessor()
-            : this(new Func<string>(ClipboardHelper.TryGetText),
+            : this(new Func<ClipboardBackup>(ClipboardHelper.Capture),
+                   new Func<ClipboardBackup, bool>(ClipboardHelper.Restore),
+                   new Func<string>(ClipboardHelper.TryGetText),
                    new Func<string, bool>(ClipboardHelper.TrySetText),
                    new Func<uint>(ClipboardHelper.Sequence),
                    new Action(Corrector.SendCopyChord),
@@ -54,11 +64,17 @@ namespace KeyFlow
         {
         }
 
-        /// <summary>Test/script friendly constructor: every side effect is injected.</summary>
-        public ClipboardSelectionAccessor(Func<string> getClipboard, Func<string, bool> setClipboard,
+        /// <summary>Test/script friendly constructor: every clipboard and input side effect is injected.
+        /// <paramref name="captureClipboard"/> returns the snapshot of the whole clipboard (null when
+        /// it cannot be read); <paramref name="restoreClipboard"/> puts that snapshot back.</summary>
+        public ClipboardSelectionAccessor(Func<ClipboardBackup> captureClipboard,
+                                          Func<ClipboardBackup, bool> restoreClipboard,
+                                          Func<string> getClipboard, Func<string, bool> setClipboard,
                                           Func<uint> sequence, Action copyChord, Action pasteChord,
                                           Action<int> sleep)
         {
+            _captureClipboard = captureClipboard ?? new Func<ClipboardBackup>(delegate { return null; });
+            _restoreClipboard = restoreClipboard ?? new Func<ClipboardBackup, bool>(delegate(ClipboardBackup backup) { return false; });
             _getClipboard = getClipboard ?? new Func<string>(delegate { return null; });
             _setClipboard = setClipboard ?? new Func<string, bool>(delegate(string text) { return false; });
             _sequence = sequence ?? new Func<uint>(delegate { return 0; });
@@ -67,14 +83,13 @@ namespace KeyFlow
             _sleep = sleep ?? new Action<int>(delegate(int ms) { });
         }
 
-        /// <summary>Clipboard text saved by the last successful Read() (diagnostics/tests).</summary>
-        internal string SavedClipboard { get { return _savedClipboard; } }
-
         public string Read(out string error)
         {
             error = null;
-            _savedClipboard = _getClipboard();
-            _saved = true;
+            // v0.15.1: snapshot EVERY format before Ctrl+C replaces the clipboard; the same
+            // snapshot is kept for Write() to restore after Ctrl+V.
+            _savedBackup = _captureClipboard();
+            _saved = _savedBackup != null;
             uint before = _sequence();
             _copyChord();
             uint changed = before;
@@ -90,8 +105,8 @@ namespace KeyFlow
             // Restore the user's clipboard immediately: Write() will put the NEW text into
             // the clipboard itself, so the copied selection is only needed for the return
             // value. This way an aborted action (no letters, menu closed, ...) never leaves
-            // the selection in the clipboard.
-            if (_saved) _setClipboard(_savedClipboard);
+            // the selection in the clipboard. v0.15.1: restore all formats, not only text.
+            if (_saved) _restoreClipboard(_savedBackup);
             if (changed == before || string.IsNullOrEmpty(selection))
             {
                 error = "no text selection copied from the focused application";
@@ -112,10 +127,11 @@ namespace KeyFlow
             _sleep(PasteSettleMs);
             if (_saved)
             {
-                // restore the user's clipboard (only the text form; images/HTML are lost,
-                // exactly like the existing convert-selection hotkey)
-                _setClipboard(_savedClipboard);
+                // v0.15.1: put the ENTIRE captured snapshot back (text, image, files, HTML...);
+                // previously only the text form was restored and an image/file clipboard was lost.
+                _restoreClipboard(_savedBackup);
                 _saved = false;
+                _savedBackup = null;
             }
             return true;
         }

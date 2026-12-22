@@ -28,8 +28,16 @@
 // without their last letter (the one-letter prefix tolerance of Stemmer.StemsMatch).
 // The index is rebuilt automatically when the list instance, its Count or its last
 // entry changes; SyncFromConfig() warms it.  The matching semantics are unchanged.
+//
+// v0.15.1 -- WEAK KEYS.  The index cache used Dictionary<List<string>, WordIndex>: the key
+// kept the old list (and its index) alive forever after a config reload replaced the lists.
+// It is now a ConditionalWeakTable, so an index lives exactly as long as its list;
+// SyncFromConfig() still rebuilds the indexes of the current lists.  CachedIndexCount is
+// diagnostics only (kept through weak references, because .NET Framework 4.8 cannot
+// enumerate a ConditionalWeakTable).
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace KeyFlow
 {
@@ -71,7 +79,6 @@ namespace KeyFlow
 
         private sealed class WordIndex
         {
-            public List<string> Source;
             public int Count;
             public string Last;
             public HashSet<string> Exact;        // raw entries, as stored (old exact-match semantics)
@@ -80,8 +87,12 @@ namespace KeyFlow
         }
 
         private static readonly object IndexSync = new object();
-        private static readonly Dictionary<List<string>, WordIndex> Indexes =
-            new Dictionary<List<string>, WordIndex>();
+        // v0.15.1: weak keys -- an index never keeps its List<string> alive.
+        private static readonly ConditionalWeakTable<List<string>, WordIndex> Indexes =
+            new ConditionalWeakTable<List<string>, WordIndex>();
+        // CachedIndexCount diagnostics: weak references to the values (CWT is not enumerable
+        // on .NET Framework 4.8).  Values live as long as their keys, so this counts live indexes.
+        private static readonly List<WeakReference> IndexRefs = new List<WeakReference>();
 
         private static WordIndex BuildIndex(List<string> words)
         {
@@ -90,7 +101,6 @@ namespace KeyFlow
             copy = new string[count];
             words.CopyTo(copy);
             WordIndex idx = new WordIndex();
-            idx.Source = words;
             idx.Count = count;
             idx.Last = count > 0 ? copy[count - 1] : null;
             idx.Exact = new HashSet<string>(StringComparer.Ordinal);
@@ -131,9 +141,20 @@ namespace KeyFlow
                     }
                 }
                 idx = BuildIndex(words);
-                Indexes[words] = idx;
+                StoreIndexLocked(words, idx);
                 return idx;
             }
+        }
+
+        /// <summary>Replace the cached index of one list (a CWT has no indexer) and remember a
+        /// weak reference to it for CachedIndexCount. Caller holds IndexSync.</summary>
+        private static void StoreIndexLocked(List<string> words, WordIndex idx)
+        {
+            Indexes.Remove(words);
+            Indexes.Add(words, idx);
+            for (int i = IndexRefs.Count - 1; i >= 0; i--)
+                if (!IndexRefs[i].IsAlive) IndexRefs.RemoveAt(i);
+            IndexRefs.Add(new WeakReference(idx));
         }
 
         /// <summary>True when <paramref name="text"/> (or its word key) is listed in
@@ -207,13 +228,24 @@ namespace KeyFlow
             // v0.15: build (or refresh) the O(1) indexes while we are on the config path
             lock (IndexSync)
             {
-                if (config.UserWords != null) Indexes[config.UserWords] = BuildIndex(config.UserWords);
-                if (config.LearnedWords != null) Indexes[config.LearnedWords] = BuildIndex(config.LearnedWords);
+                if (config.UserWords != null) StoreIndexLocked(config.UserWords, BuildIndex(config.UserWords));
+                if (config.LearnedWords != null) StoreIndexLocked(config.LearnedWords, BuildIndex(config.LearnedWords));
             }
         }
 
         /// <summary>v0.15: diagnostics -- number of indexes currently cached.</summary>
-        public static int CachedIndexCount { get { lock (IndexSync) return Indexes.Count; } }
+        public static int CachedIndexCount
+        {
+            get
+            {
+                lock (IndexSync)
+                {
+                    int live = 0;
+                    for (int i = 0; i < IndexRefs.Count; i++) if (IndexRefs[i].IsAlive) live++;
+                    return live;
+                }
+            }
+        }
 
         private static void Prime(List<string> words)
         {

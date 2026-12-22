@@ -9,7 +9,7 @@ namespace KeyFlow
     public static class AppInfo
     {
         public const string ProductName = "KeyFlow";
-        public const string Version = "0.15";
+        public const string Version = "0.15.1";
         public const string SettingsTitle = "KeyFlow " + Version + " - keyboard layout auto-switcher (prototype)";
         public const string AssemblyTitle = "KeyFlow " + Version;
     }
