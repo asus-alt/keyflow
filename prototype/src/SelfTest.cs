@@ -3471,6 +3471,361 @@ namespace KeyFlow
             Check(!ClipboardHelper.TrySetText(null) && !ClipboardHelper.TrySetText(""),
                   "clipboard: TrySetText(null/empty) is a no-op and never calls Clipboard.Clear", "");
 
+            // ---- [20/20] v0.15.2: the recorded segment always matches the document tail ----
+            Console.WriteLine();
+            Console.WriteLine("[20/20] v0.15.2: segment tail (spaces after punctuation, repeated spaces, unsafe transitions)");
+            Mark("segment consistency");
+            long segClock = 12000000;
+            AppConfig tailCfg = new AppConfig();
+            tailCfg.Enabled = true;
+            tailCfg.Mode = AppConfig.ModeActive;
+            tailCfg.LogDecisions = false;
+            tailCfg.LearningEnabled = false;
+            tailCfg.DoubleShiftConvertEnabled = true;
+            tailCfg.EvaluateOnPunctuation = true;
+
+            // (a) the reported case: Ctrl+V -> '&' (EN) -> Space -> double Shift.
+            // Ctrl+V invalidates the old buffer/segment; '&' starts a new segment, and the
+            // following Space MUST be added to its Separator (it used to be forgotten).
+            RecordingCorrector recTail = new RecordingCorrector();
+            KeyboardPipeline pipeTail = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recTail,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeTail, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeTail, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(pipeTail.PeekSegment(fakeHwnd, segClock) != null, "tail: old segment exists before paste", "");
+            pipeTail.HandleKeyDown(0x56, false, false, "ru", fakeHwnd, true, null, true, segClock);
+            Check(pipeTail.PeekSegment(fakeHwnd, segClock) == null, "tail: Ctrl+V clears the old segment", "");
+            int tailBase = recTail.Retypes.Count;
+            pipeTail.HandleKeyDown(0x37, true, false, "en", fakeHwnd, false, null, false, segClock); // Shift+7 = '&'
+            LastSegmentRecord ampSeg = pipeTail.PeekSegment(fakeHwnd, segClock);
+            Check(ampSeg != null && ampSeg.Text == "&" && ampSeg.Separator == "",
+                  "tail: lone '&' is remembered without a separator", ampSeg == null ? "(null)" : ampSeg.Text + "/" + ampSeg.Separator);
+            PressVk(pipeTail, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            LastSegmentRecord ampSpaceSeg = pipeTail.PeekSegment(fakeHwnd, segClock);
+            Check(ampSpaceSeg != null && ampSpaceSeg.Separator == " ",
+                  "tail: Space after the lone '&' is added to Separator",
+                  ampSpaceSeg == null ? "(null)" : "sep=" + Show(ampSpaceSeg.Separator));
+            DoubleShiftTap(pipeTail, fakeHwnd, null, segClock);
+            CheckPlan(recTail, tailBase, 2, "? ", "ru", "tail: '& ' toggles to '? ' with backspaces=2 (not 1)");
+            DoubleShiftTap(pipeTail, fakeHwnd, null, segClock);
+            CheckPlan(recTail, tailBase + 1, 2, "& ", "en", "tail: repeat gesture returns '& ' with backspaces=2");
+            Check(pipeTail.PeekSegment(fakeHwnd, segClock).Separator == " ",
+                  "tail: separator survives a toggle", "");
+
+            // (b) two spaces after an ordinary word: both are counted and re-emitted.
+            RecordingCorrector recTwo = new RecordingCorrector();
+            KeyboardPipeline pipeTwo = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recTwo,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeTwo, "hello", "en", fakeHwnd, null);
+            PressVk(pipeTwo, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            PressVk(pipeTwo, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            LastSegmentRecord twoSeg = pipeTwo.PeekSegment(fakeHwnd, segClock);
+            Check(twoSeg != null && twoSeg.Separator == "  ", "tail: two Spaces produce Separator='  '",
+                  twoSeg == null ? "(null)" : "sep=" + Show(twoSeg.Separator));
+            DoubleShiftTap(pipeTwo, fakeHwnd, null, segClock);
+            CheckPlan(recTwo, 0, 7, "\u0440\u0443\u0434\u0434\u0449  ", "ru", "tail: word + two Spaces toggles with backspaces=len(word)+2");
+            DoubleShiftTap(pipeTwo, fakeHwnd, null, segClock);
+            CheckPlan(recTwo, 1, 7, "hello  ", "en", "tail: repeat gesture returns the word and both Spaces");
+
+            // (c) word + punctuation kept on its own, then Space: the punctuation is in Text,
+            // so the toggle must remove and restore it together with the word.
+            RecordingCorrector recDot = new RecordingCorrector();
+            KeyboardPipeline pipeDot = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recDot,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeDot, "hello", "en", fakeHwnd, null);
+            PressVk(pipeDot, Native.VK_OEM_PERIOD, false, "en", fakeHwnd, null);
+            LastSegmentRecord dotSeg = pipeDot.PeekSegment(fakeHwnd, segClock);
+            Check(dotSeg != null && dotSeg.Text == "hello." && dotSeg.Separator == "",
+                  "tail: kept 'hello.' is recorded as one token",
+                  dotSeg == null ? "(null)" : dotSeg.Text + "/" + Show(dotSeg.Separator));
+            PressVk(pipeDot, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(pipeDot.PeekSegment(fakeHwnd, segClock).Separator == " ", "tail: Space extends the dot token", "");
+            DoubleShiftTap(pipeDot, fakeHwnd, null, segClock);
+            CheckPlan(recDot, 0, 7, "\u0440\u0443\u0434\u0434\u0449\u044e ", "ru", "tail: 'hello. ' toggles whole (period -> RU 'ю'), backspaces=7");
+            DoubleShiftTap(pipeDot, fakeHwnd, null, segClock);
+            CheckPlan(recDot, 1, 7, "hello. ", "en", "tail: repeat gesture returns 'hello. '");
+
+            // (d) EvaluateOnPunctuation=false: no automatic decision on '.', but the manual
+            // gesture still remembers the raw run and its trailing Space.
+            AppConfig rawCfg = tailCfg.Clone();
+            rawCfg.EvaluateOnPunctuation = false;
+            RecordingCorrector recRaw = new RecordingCorrector();
+            KeyboardPipeline pipeRaw = new KeyboardPipeline(rawCfg,
+                new Detector(models, DetectorOptions.FromConfig(rawCfg)), recRaw,
+                delegate { return segClock; }, new GameDetector(rawCfg, new FakeWindowProbe()));
+            FeedLetters(pipeRaw, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeRaw, Native.VK_OEM_PERIOD, false, "en", fakeHwnd, null);
+            Check(recRaw.Retypes.Count == 0, "tail: EvaluateOnPunctuation=false does not evaluate the raw word", "");
+            LastSegmentRecord rawSeg = pipeRaw.PeekSegment(fakeHwnd, segClock);
+            Check(rawSeg != null && rawSeg.Text == "ghbdtn." && rawSeg.Separator == "",
+                  "tail: raw word + punctuation is remembered without evaluation",
+                  rawSeg == null ? "(null)" : rawSeg.Text + "/" + Show(rawSeg.Separator));
+            PressVk(pipeRaw, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            DoubleShiftTap(pipeRaw, fakeHwnd, null, segClock);
+            CheckPlan(recRaw, 0, 8, "\u043f\u0440\u0438\u0432\u0435\u0442\u044e ", "ru", "tail: raw 'ghbdtn. ' toggles with backspaces=8 (period -> RU 'ю')");
+
+            // (e) a filled Separator must stop the empty-buffer punctuation-coalescing rule:
+            // after '&' + Space, the next '&' is a new token, not '&&' across the gap.
+            RecordingCorrector recCoal = new RecordingCorrector();
+            KeyboardPipeline pipeCoal = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recCoal,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            pipeCoal.HandleKeyDown(0x37, true, false, "en", fakeHwnd, false, null, false, segClock);
+            PressVk(pipeCoal, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            pipeCoal.HandleKeyDown(0x37, true, false, "en", fakeHwnd, false, null, false, segClock);
+            LastSegmentRecord coalSeg = pipeCoal.PeekSegment(fakeHwnd, segClock);
+            Check(coalSeg != null && coalSeg.Text == "&" && coalSeg.Separator == "",
+                  "tail: punctuation after '& ' is not glued to the previous token",
+                  coalSeg == null ? "(null)" : coalSeg.Text + "/" + Show(coalSeg.Separator));
+            DoubleShiftTap(pipeCoal, fakeHwnd, null, segClock);
+            CheckPlan(recCoal, 0, 1, "?", "ru", "tail: second '&' toggles alone (backspaces=1, no trailing Space belongs to it)");
+
+            // (f) trailing-space cap: 4 literal Spaces are tracked; the 5th invalidates and
+            // the gesture fails closed (it must not erase an unbounded run of spaces).
+            RecordingCorrector recCap = new RecordingCorrector();
+            KeyboardPipeline pipeCap = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recCap,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeCap, "hello", "en", fakeHwnd, null);
+            PressVk(pipeCap, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            PressVk(pipeCap, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            PressVk(pipeCap, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            PressVk(pipeCap, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            LastSegmentRecord capSeg = pipeCap.PeekSegment(fakeHwnd, segClock);
+            Check(capSeg != null && capSeg.Separator == "    ", "tail: four Spaces are tracked",
+                  capSeg == null ? "(null)" : "sep=" + Show(capSeg.Separator));
+            PressVk(pipeCap, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(pipeCap.PeekSegment(fakeHwnd, segClock) == null, "tail: the fifth Space invalidates the segment", "");
+            DoubleShiftTap(pipeCap, fakeHwnd, null, segClock);
+            Check(recCap.Retypes.Count == 0, "tail: over-long separator is a safe no-op", "retypes=" + recCap.Retypes.Count);
+
+            // (g) Enter/Tab are context-changing terminators.  They may still evaluate the
+            // current word, but the old snapshot must never be toggleable afterwards.
+            RecordingCorrector recEnter = new RecordingCorrector();
+            KeyboardPipeline pipeEnter = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recEnter,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeEnter, "hello", "en", fakeHwnd, null);
+            PressVk(pipeEnter, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            PressVk(pipeEnter, Native.VK_RETURN, false, "en", fakeHwnd, null);
+            Check(pipeEnter.PeekSegment(fakeHwnd, segClock) == null, "tail: Enter after a completed word invalidates it", "");
+            DoubleShiftTap(pipeEnter, fakeHwnd, null, segClock);
+            Check(recEnter.Retypes.Count == 0, "tail: toggle after Enter is a no-op", "retypes=" + recEnter.Retypes.Count);
+
+            RecordingCorrector recTab = new RecordingCorrector();
+            KeyboardPipeline pipeTab = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recTab,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            pipeTab.HandleKeyDown(0x37, true, false, "en", fakeHwnd, false, null, false, segClock);
+            PressVk(pipeTab, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            PressVk(pipeTab, Native.VK_TAB, false, "en", fakeHwnd, null);
+            Check(pipeTab.PeekSegment(fakeHwnd, segClock) == null, "tail: Tab after '& ' invalidates the segment", "");
+            DoubleShiftTap(pipeTab, fakeHwnd, null, segClock);
+            Check(recTab.Retypes.Count == 0, "tail: toggle after Tab is a no-op", "retypes=" + recTab.Retypes.Count);
+
+            long enterClock = 12001000;
+            RecordingCorrector recEnter2 = new RecordingCorrector();
+            KeyboardPipeline pipeEnter2 = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recEnter2,
+                delegate { return enterClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeEnter2, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeEnter2, Native.VK_RETURN, false, "en", fakeHwnd, null);
+            CheckPlan(recEnter2, 0, 6, "\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "tail: Enter still evaluates and converts the buffered word");
+            Check(pipeEnter2.PeekSegment(fakeHwnd, enterClock) == null, "tail: Enter with a word invalidates the segment after evaluation", "");
+            DoubleShiftTap(pipeEnter2, fakeHwnd, null, enterClock);
+            Check(recEnter2.Retypes.Count == 1, "tail: a second gesture after Enter sends nothing", "retypes=" + recEnter2.Retypes.Count);
+
+            // (h) an unmodelled key (numpad, IME, F-key) can edit text behind our back:
+            // forget the segment instead of applying an old length to the new document.
+            RecordingCorrector recNumpad = new RecordingCorrector();
+            KeyboardPipeline pipeNumpad = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recNumpad,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeNumpad, "hello", "en", fakeHwnd, null);
+            PressVk(pipeNumpad, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(pipeNumpad.PeekSegment(fakeHwnd, segClock) != null, "tail: segment exists before the numpad key", "");
+            pipeNumpad.HandleKeyDown(0x60, false, false, "en", fakeHwnd, false, null, false, segClock); // VK_NUMPAD0
+            Check(pipeNumpad.PeekSegment(fakeHwnd, segClock) == null, "tail: numpad/IME/unmodelled key invalidates the segment", "");
+            DoubleShiftTap(pipeNumpad, fakeHwnd, null, segClock);
+            Check(recNumpad.Retypes.Count == 0, "tail: toggle after an unmodelled key is a no-op", "retypes=" + recNumpad.Retypes.Count);
+
+            // (i) WordBuffer overflow drops the buffer and keeps only a suffix; that suffix
+            // must never be recorded as if it were the whole word.
+            RecordingCorrector recOverflow = new RecordingCorrector();
+            KeyboardPipeline pipeOverflow = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recOverflow,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeOverflow, "hello", "en", fakeHwnd, null);
+            PressVk(pipeOverflow, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            FeedLetters(pipeOverflow, new string('a', WordBuffer.MaxLength + 1), "en", fakeHwnd, null);
+            Check(pipeOverflow.PeekSegment(fakeHwnd, segClock) == null, "tail: overflow invalidates the old segment immediately", "");
+            PressVk(pipeOverflow, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(pipeOverflow.PeekSegment(fakeHwnd, segClock) == null, "tail: overflowed word leaves no misleading segment", "");
+            DoubleShiftTap(pipeOverflow, fakeHwnd, null, segClock);
+            Check(recOverflow.Retypes.Count == 0, "tail: toggle after overflow is a no-op", "retypes=" + recOverflow.Retypes.Count);
+
+            // (j) CaseFix + punctuation: the app types the punctuation; the retype carries
+            // only the fixed word, while the segment includes the punctuation that follows.
+            RecordingCorrector recStuckP = new RecordingCorrector();
+            KeyboardPipeline pipeStuckP = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recStuckP,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedChars(pipeStuckP, "\u0421\u041b\u043e\u0432\u043e", "ru", fakeHwnd, null);
+            PressVk(pipeStuckP, Native.VK_OEM_2, false, "ru", fakeHwnd, null); // RU '/' key produces '.'
+            CheckPlan(recStuckP, 0, 5, "\u0421\u043b\u043e\u0432\u043e", "ru", "tail: stuck-Shift retype on '.' sends only the fixed word");
+            LastSegmentRecord stuckPSeg = pipeStuckP.PeekSegment(fakeHwnd, segClock);
+            Check(stuckPSeg != null && stuckPSeg.Text == "\u0421\u043b\u043e\u0432\u043e." && stuckPSeg.Separator == "",
+                  "tail: CaseFix+'.' records the whole 'Слово.' token",
+                  stuckPSeg == null ? "(null)" : stuckPSeg.Text + "/" + Show(stuckPSeg.Separator));
+            PressVk(pipeStuckP, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            DoubleShiftTap(pipeStuckP, fakeHwnd, null, segClock);
+            CheckPlan(recStuckP, 1, 7, "Ckjdj/ ", "en", "tail: CaseFix+'.'+Space toggles the full 7-char fragment (RU '.' -> EN '/')");
+
+            // (k) layout changed mid-word, then punctuation: buffer is old-layout text, the
+            // symbol is new-layout text.  Preserve it verbatim in Separator, not in Text.
+            RecordingCorrector recMix = new RecordingCorrector();
+            KeyboardPipeline pipeMix = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recMix,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeMix, "gh", "en", fakeHwnd, null);
+            PressVk(pipeMix, Native.VK_OEM_2, false, "ru", fakeHwnd, null); // punctuation in RU: '.'
+            LastSegmentRecord mixSeg = pipeMix.PeekSegment(fakeHwnd, segClock);
+            Check(mixSeg != null && mixSeg.Text == "gh" && mixSeg.Separator == ".",
+                  "tail: mid-word layout change keeps the trailing '.' outside the converted text",
+                  mixSeg == null ? "(null)" : mixSeg.Text + "/" + Show(mixSeg.Separator));
+            DoubleShiftTap(pipeMix, fakeHwnd, null, segClock);
+            CheckPlan(recMix, 0, 3, "\u043f\u0440.", "ru", "tail: 'gh.' (layout changed mid-word) toggles as 3 chars -> 'пр.'");
+
+            // (l) manager-level safety of AppendSeparator: foreign hwnd, expiry, cap.
+            LastSegmentManager appendMgr = new LastSegmentManager();
+            appendMgr.TimeoutMs = 1000;
+            appendMgr.Record(fakeHwnd, "hello", "en", " ", 1000);
+            Check(!appendMgr.AppendSeparator((IntPtr)0x00099999, " ", 1100), "tail: AppendSeparator refuses another window", "");
+            Check(appendMgr.Last != null && appendMgr.Last.Separator == " ", "tail: refused append leaves the record untouched", "");
+            Check(appendMgr.AppendSeparator(fakeHwnd, " ", 1200), "tail: AppendSeparator accepts a fresh same-window space", "");
+            Check(appendMgr.Last.Separator == "  " && appendMgr.Last.TimestampMs == 1200,
+                  "tail: AppendSeparator extends the tail and refreshes its timestamp", "");
+            Check(!appendMgr.AppendSeparator(fakeHwnd, " ", 2201), "tail: AppendSeparator rejects an expired record", "");
+            Check(appendMgr.Last == null, "tail: expired append clears the record", "");
+            LastSegmentManager enabledMgr = new LastSegmentManager();
+            enabledMgr.Record(fakeHwnd, "hello", "en", " ", 1000);
+            enabledMgr.Enabled = false;
+            Check(enabledMgr.Last == null, "tail: disabling tracking discards the old segment and its tail", "");
+            enabledMgr.Enabled = true;
+            Check(enabledMgr.Peek(fakeHwnd, 1001) == null, "tail: the segment does not come back when tracking is re-enabled", "");
+
+            // (m) a hypothetical stuck-Shift fix must NOT be stored as actual text when it
+            // was not applied: monitor mode and the MaxAutoRetypeLength guard.
+            AppConfig monRawCfg = tailCfg.Clone();
+            monRawCfg.Mode = AppConfig.ModeMonitor;
+            RecordingCorrector recMonRaw = new RecordingCorrector();
+            KeyboardPipeline pipeMonRaw = new KeyboardPipeline(monRawCfg,
+                new Detector(models, DetectorOptions.FromConfig(monRawCfg)), recMonRaw,
+                delegate { return segClock; }, new GameDetector(monRawCfg, new FakeWindowProbe()));
+            FeedChars(pipeMonRaw, "\u0421\u041b\u043e\u0432\u043e", "ru", fakeHwnd, null);
+            PressVk(pipeMonRaw, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            LastSegmentRecord monRawSeg = pipeMonRaw.PeekSegment(fakeHwnd, segClock);
+            Check(recMonRaw.Retypes.Count == 0 && monRawSeg != null
+                  && monRawSeg.Text == "\u0421\u041b\u043e\u0432\u043e" && monRawSeg.Separator == " ",
+                  "tail: monitor records the raw 'СЛово', not the hypothetical case-fixed text",
+                  monRawSeg == null ? "(null)" : monRawSeg.Text + "/" + Show(monRawSeg.Separator));
+            AppConfig maxRawCfg = tailCfg.Clone();
+            maxRawCfg.MaxAutoRetypeLength = 4;
+            RecordingCorrector recMaxRaw = new RecordingCorrector();
+            KeyboardPipeline pipeMaxRaw = new KeyboardPipeline(maxRawCfg,
+                new Detector(models, DetectorOptions.FromConfig(maxRawCfg)), recMaxRaw,
+                delegate { return segClock; }, new GameDetector(maxRawCfg, new FakeWindowProbe()));
+            FeedChars(pipeMaxRaw, "\u0421\u041b\u043e\u0432\u043e", "ru", fakeHwnd, null);
+            PressVk(pipeMaxRaw, Native.VK_SPACE, false, "ru", fakeHwnd, null);
+            LastSegmentRecord maxRawSeg = pipeMaxRaw.PeekSegment(fakeHwnd, segClock);
+            Check(recMaxRaw.Retypes.Count == 0 && maxRawSeg != null
+                  && maxRawSeg.Text == "\u0421\u041b\u043e\u0432\u043e" && maxRawSeg.Separator == " ",
+                  "tail: a skipped CaseFix above maxAutoRetypeLength keeps the raw text in the segment",
+                  maxRawSeg == null ? "(null)" : maxRawSeg.Text + "/" + Show(maxRawSeg.Separator));
+
+            // (n) a manual toggle pins the word, not just the text before punctuation:
+            // punctuation may still terminate the run without re-evaluating the pinned word.
+            RecordingCorrector recPinP = new RecordingCorrector();
+            KeyboardPipeline pipePinP = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recPinP,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipePinP, "next", "en", fakeHwnd, null);
+            DoubleShiftTap(pipePinP, fakeHwnd, null, segClock);
+            CheckPlan(recPinP, 0, 4, "\u0442\u0443\u0447\u0435", "ru", "tail: pin punctuation test toggles 'next' to 'туче'");
+            Check(pipePinP.PinActive, "tail: the toggled word is pinned before punctuation", "");
+            PressVk(pipePinP, Native.VK_OEM_2, false, "ru", fakeHwnd, null); // RU '/' key = '.'
+            Check(pipePinP.PinnedSkips == 1 && recPinP.Retypes.Count == 1,
+                  "tail: punctuation after a manually toggled word still matches the pin (no re-conversion)",
+                  "skips=" + pipePinP.PinnedSkips + " retypes=" + recPinP.Retypes.Count);
+            LastSegmentRecord pinPSeg = pipePinP.PeekSegment(fakeHwnd, segClock);
+            Check(pinPSeg != null && pinPSeg.Text == "\u0442\u0443\u0447\u0435." && pinPSeg.Separator == "",
+                  "tail: pinned word + punctuation is the next full segment",
+                  pinPSeg == null ? "(null)" : pinPSeg.Text + "/" + Show(pinPSeg.Separator));
+
+            // (o) maxAutoRetypeLength guards the WHOLE replaced fragment, including the
+            // accumulated literal spaces; before, only word+lead were counted.
+            AppConfig limCfg = tailCfg.Clone();
+            limCfg.MaxAutoRetypeLength = 6;
+            RecordingCorrector recLim = new RecordingCorrector();
+            KeyboardPipeline pipeLim = new KeyboardPipeline(limCfg,
+                new Detector(models, DetectorOptions.FromConfig(limCfg)), recLim,
+                delegate { return segClock; }, new GameDetector(limCfg, new FakeWindowProbe()));
+            FeedLetters(pipeLim, "hello", "en", fakeHwnd, null);
+            PressVk(pipeLim, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            PressVk(pipeLim, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            DoubleShiftTap(pipeLim, fakeHwnd, null, segClock);
+            Check(recLim.Retypes.Count == 0, "tail: word+two spaces (7 chars) over maxAutoRetypeLength=6 is a safe no-op",
+                  "retypes=" + recLim.Retypes.Count);
+
+            // (p) leading punctuation keeps its own layout across layout changes.  A wrong
+            // LeadLayout used to convert it in the wrong direction / leave it untranslated.
+            RecordingCorrector recLeadMix = new RecordingCorrector();
+            KeyboardPipeline pipeLeadMix = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recLeadMix,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            pipeLeadMix.HandleKeyDown(Native.VK_OEM_7, false, false, "en", fakeHwnd, false, null, false, segClock); // '\''
+            FeedLetters(pipeLeadMix, "gh", "en", fakeHwnd, null);
+            PressVk(pipeLeadMix, Native.VK_SPACE, false, "ru", fakeHwnd, null); // layout changed mid-word
+            LastSegmentRecord leadMixSeg = pipeLeadMix.PeekSegment(fakeHwnd, segClock);
+            Check(leadMixSeg != null && leadMixSeg.LeadLayout == "en" && leadMixSeg.LeadText == "'",
+                  "tail: mismatch path stores the lead apostrophe with its original EN layout",
+                  leadMixSeg == null ? "(null)" : Show(leadMixSeg.LeadText) + "/" + leadMixSeg.LeadLayout);
+            DoubleShiftTap(pipeLeadMix, fakeHwnd, null, segClock);
+            CheckPlan(recLeadMix, 0, 4, "\u044d\u043f\u0440 ", "ru", "tail: mismatch path converts apostrophe EN->RU ('э') and word -> 'эпр ' with backspaces=4");
+
+            RecordingCorrector recLeadMain = new RecordingCorrector();
+            KeyboardPipeline pipeLeadMain = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recLeadMain,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            PressVk(pipeLeadMain, Native.VK_OEM_2, false, "ru", fakeHwnd, null); // '.' typed in RU
+            FeedLetters(pipeLeadMain, "hello", "en", fakeHwnd, null);
+            PressVk(pipeLeadMain, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            LastSegmentRecord leadMainSeg = pipeLeadMain.PeekSegment(fakeHwnd, segClock);
+            Check(leadMainSeg != null && leadMainSeg.LeadLayout == "ru" && leadMainSeg.LeadText == ".",
+                  "tail: main evaluation path stores the lead '.' with its original RU layout",
+                  leadMainSeg == null ? "(null)" : Show(leadMainSeg.LeadText) + "/" + leadMainSeg.LeadLayout);
+            DoubleShiftTap(pipeLeadMain, fakeHwnd, null, segClock);
+            CheckPlan(recLeadMain, 0, 7, ".\u0440\u0443\u0434\u0434\u0449 ", "ru", "tail: main path keeps RU '.' literal instead of turning it into 'ю'");
+
+            // (q) after overflow, punctuation with an empty buffer starts a fresh token;
+            // it must clear Dropped so the next word can be buffered and converted normally.
+            RecordingCorrector recOver2 = new RecordingCorrector();
+            KeyboardPipeline pipeOver2 = new KeyboardPipeline(tailCfg,
+                new Detector(models, DetectorOptions.FromConfig(tailCfg)), recOver2,
+                delegate { return segClock; }, new GameDetector(tailCfg, new FakeWindowProbe()));
+            FeedLetters(pipeOver2, new string('a', WordBuffer.MaxLength + 1), "en", fakeHwnd, null);
+            pipeOver2.HandleKeyDown(0x37, true, false, "en", fakeHwnd, false, null, false, segClock); // '&' after overflow
+            LastSegmentRecord over2Seg = pipeOver2.PeekSegment(fakeHwnd, segClock);
+            Check(over2Seg != null && over2Seg.Text == "&" && over2Seg.Separator == "",
+                  "tail: punctuation after an empty dropped buffer starts a fresh segment",
+                  over2Seg == null ? "(null)" : over2Seg.Text + "/" + Show(over2Seg.Separator));
+            FeedLetters(pipeOver2, "ghbdtn", "en", fakeHwnd, null);
+            PressVk(pipeOver2, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            CheckPlan(recOver2, 0, 7, "?\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "tail: after overflow+'&' the next word is converted with the '&' lead");
+
             // restore the live layout discovery for anything that runs after the selftest
             LayoutMap.SetInstalledLayoutsForTest(null);
             // ---- summary ----

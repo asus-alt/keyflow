@@ -118,6 +118,11 @@ namespace KeyFlow
                 caseFixed = StuckShift.Suggest(bufferText, layout, _detector.IsKnownWord);
             string typedCore = caseFixed != null ? caseFixed : bufferText;
             string typed = r.HasPunctuation ? typedCore + r.Punctuation : typedCore;
+            // What is actually in the document if no retype is performed.  `typed` is the
+            // detector's hypothetical input after a possible stuck-Shift fix; it must not
+            // be recorded as the document text when that fix is not applied (monitor mode,
+            // too-long word, pinned text).
+            string rawTyped = r.HasPunctuation ? bufferText + r.Punctuation : bufferText;
             p.CaseFixed = caseFixed;
             p.Typed = typed;
             p.CaseInfo = caseFixed == null ? "" : " case-fixed=" + Quote(bufferText) + "->" + Quote(caseFixed);
@@ -130,12 +135,12 @@ namespace KeyFlow
             {
                 long pinAge = r.NowMs - r.PinMs;
                 bool pinned = r.Hwnd == r.PinHwnd && pinAge >= 0 && pinAge <= KeyboardPipeline.PinLifetimeMs
-                              && string.Equals(typed, r.PinText, StringComparison.Ordinal);
+                              && string.Equals(bufferText, r.PinText, StringComparison.Ordinal);
                 if (pinned)
                 {
                     p.PinMatched = true;
                     p.Action = CorrectionAction.Pinned;
-                    p.FinalText = typed;
+                    p.FinalText = rawTyped;
                     p.FinalLayout = layout;
                     if (r.LogDecisions)
                         Logger.Write("auto-conversion skipped: the word was toggled manually (pinned-by-user)"
@@ -164,8 +169,14 @@ namespace KeyFlow
                                         + " trigger=" + Quote(substituteRule.Trigger)
                                         + " replacement=" + Quote(substitute.Text)
                                         + " cursorBack=" + substitute.CursorBack;
-                    if (!r.Active && r.LogDecisions)
-                        Logger.Write("monitor " + p.SubstituteInfo + " action=would-substitute");
+                    if (!r.Active)
+                    {
+                        // Monitor mode applies nothing and lets the punctuation key through;
+                        // model the actual document text, just as the Keep branch does.
+                        p.FinalText = rawTyped;
+                        if (r.LogDecisions)
+                            Logger.Write("monitor " + p.SubstituteInfo + " action=would-substitute");
+                    }
                     return p;
                 }
             }
@@ -213,7 +224,9 @@ namespace KeyFlow
             p.BaseInfo = "app=" + (proc == null ? "?" : proc) + " layout=" + layout
                          + " typed=" + Quote(typed) + " diff=" + d.Diff.ToString("0.00")
                          + " letters=" + d.Letters + " reason=" + d.Reason + p.CaseInfo;
-            p.FinalText = typed;
+            // Until the Convert/CaseFix branches below say otherwise, the document still
+            // contains the raw user input (not the hypothetical case-fixed detector input).
+            p.FinalText = rawTyped;
             p.FinalLayout = layout;
 
             if (!r.Active)
@@ -229,7 +242,9 @@ namespace KeyFlow
                 if (caseFixed != null && bufferText.Length <= _config.MaxAutoRetypeLength)
                 {
                     p.Action = CorrectionAction.CaseFix;
-                    p.FinalText = caseFixed;
+                    // FinalText describes the document AFTER the original punctuation key
+                    // reaches the application; the retype itself uses p.CaseFixed only.
+                    p.FinalText = r.HasPunctuation ? caseFixed + r.Punctuation : caseFixed;
                 }
                 else if (r.LogDecisions)
                 {

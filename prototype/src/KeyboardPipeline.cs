@@ -545,6 +545,7 @@ namespace KeyFlow
             if (!_config.Enabled)
             {
                 _buffer.Reset();
+                _segment.Invalidate();
                 ClearPin();
                 ClearDotContext();
                 return false;
@@ -556,6 +557,7 @@ namespace KeyFlow
                                  + hwnd.ToInt64().ToString("X") + " layout=" + layout + " vk=" + vk
                                  + " buffer=" + Quote(_buffer.Text) + " pin=" + _pinnedValid + ")");
                 _buffer.Reset();
+                _segment.Invalidate();
                 ClearPin();
                 ClearDotContext();
                 return false;
@@ -563,6 +565,7 @@ namespace KeyFlow
             if (IsGameForeground(hwnd, processOverride))
             {
                 _buffer.Reset();
+                _segment.Invalidate();
                 ClearPin();
                 ClearDotContext();
                 return false;
@@ -570,6 +573,7 @@ namespace KeyFlow
             if (IsSelfOrExcluded(hwnd, processOverride))
             {
                 _buffer.Reset();
+                _segment.Invalidate();
                 ClearPin();
                 ClearDotContext();
                 return false;
@@ -577,13 +581,31 @@ namespace KeyFlow
 
             if (vk == Native.VK_SPACE || vk == Native.VK_RETURN || vk == Native.VK_TAB)
             {
+                bool space = vk == Native.VK_SPACE;
                 if (!_buffer.IsEmpty)
                 {
-                    string separator = vk == Native.VK_SPACE ? " " : (vk == Native.VK_RETURN ? "\r" : "\t");
+                    // Enter/Tab may submit a message or move focus.  Evaluate the word,
+                    // but invalidate the recorded segment below: it must not be toggled
+                    // against a different document/control afterwards.  Space is literal.
+                    string separator = space ? " " : "";
                     EvaluateAndMaybeCorrect(layout, '\0', false, hwnd, processOverride, separator);
                     _dotPendingMs = 0;
                 }
-                else ClearPin(); // any other terminator also drops the manual-toggle pin
+                else if (space)
+                {
+                    // The word was already evaluated by the first Space.  Any following
+                    // Spaces are part of the same literal tail and must be counted by the
+                    // toggle too.  Limit/expiry failure invalidates the record in the manager.
+                    _segment.AppendSeparator(hwnd, " ", nowMs);
+                }
+                else
+                {
+                    // Enter/Tab with an empty buffer may have sent, submitted or moved focus:
+                    // the previously remembered word is no longer anchored at the caret.
+                    _segment.Invalidate();
+                }
+                ClearPin(); // a terminator always drops the manual-toggle pin (one-shot)
+                if (!space) _segment.Invalidate();
                 _dotPendingMs = 0; // a space/Enter ends the "after the dot" domain context too
                 _buffer.Reset();
                 return false;
@@ -593,6 +615,9 @@ namespace KeyFlow
             if (ch == '\0')
             {
                 _buffer.Reset(); // unmodelled key (F-key, numpad, IME, ...)
+                // Some of these keys (numpad digits, IME, ...) insert text that we did not
+                // observe as characters.  Keeping an old snapshot would retype the wrong range.
+                _segment.Invalidate();
                 ClearPin();
                 ClearDotContext();
                 return false;
@@ -609,12 +634,26 @@ namespace KeyFlow
                     _buffer.StartedMs = nowMs;
                 }
                 _buffer.Append(ch, layout);
+                // The overflow happened on this very key: do not leave the previous
+                // completed word toggleable while a long, untracked word is on screen.
+                if (_buffer.Dropped) _segment.Invalidate();
                 return false;
             }
 
             // punctuation
             if (!_buffer.IsEmpty)
             {
+                // An overflowed buffer now holds only a suffix of a much longer word.
+                // Its length cannot be used for a reretype; forget both the partial
+                // buffer state and the previous segment.
+                if (_buffer.Dropped)
+                {
+                    ClearPin();
+                    ClearDotContext();
+                    _buffer.Reset();
+                    _segment.Invalidate();
+                    return false;
+                }
                 string beforeDotText = _buffer.Text;
                 string beforeDotLayout = _buffer.StartLayout;
                 // optional soft terminator, evaluated together with the word so that e.g.
@@ -635,6 +674,19 @@ namespace KeyFlow
                                     && DomainSuffix.IsLatinHostLabel(beforeDotText);
                     return suppressed;
                 }
+                // Evaluation on punctuation is disabled, but the punctuation still reaches
+                // the document.  Remember it with the raw word so the manual gesture can
+                // replace the whole run.  If the layout changed mid-word, keep the symbol in
+                // Separator: it was typed in another layout and must be preserved verbatim.
+                string rawLeadLayout;
+                string rawLead = PunctuationLead(hwnd, Now(), out rawLeadLayout);
+                string rawLayout = _buffer.StartLayout ?? layout;
+                string rawText = _buffer.Text;
+                string rawSeparator = "";
+                if (string.Equals(rawLayout, layout, StringComparison.Ordinal)) rawText += ch;
+                else rawSeparator = ch.ToString();
+                _segment.Record(hwnd, rawText, rawLayout, rawSeparator, Now(), rawLead, rawLeadLayout);
+                ClearPin();
                 _buffer.Reset();
                 _dotPendingMs = (ch == '.') ? nowMs : 0;
                 _wordAfterDot = false;
@@ -646,6 +698,9 @@ namespace KeyFlow
             // typed right after it) as the last segment so the double-Shift gesture can
             // toggle it later ("&" in EN <-> "?" in RU) and convert it together with the
             // word that follows (a quote typed before the word is part of the same run).
+            // Also clear a still-set Dropped flag from a prior overflow: punctuation with
+            // an empty buffer is a fresh token start, not a continuation of that long word.
+            _buffer.Reset();
             long leadNow = Now();
             string leadText = ch.ToString();
             string leadLayout = layout;
@@ -708,19 +763,23 @@ namespace KeyFlow
             }
             if (!_buffer.CanConvert)
             {
-                // Defensive: the buffer was dropped (overflow) or is otherwise not
-                // convertible. Record whatever remains so the toggle does not silently
-                // lose the last text segment.
-                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout ?? layout, separator, Now(),
-                                PunctuationLead(hwnd, Now()), layout);
+                // CanConvert is false only for an empty or a dropped buffer.  The dropped
+                // buffer holds just a suffix (or nothing): recording that suffix would make
+                // the toggle erase the wrong number of characters, so forget the segment.
+                _segment.Invalidate();
                 return false;
             }
             if (_buffer.StartLayout != null && _buffer.StartLayout != layout)
             {
                 Logger.Write("reset: active layout changed mid-word (" + _buffer.StartLayout + " -> " + layout + ")");
-                // Still record the text with the layout it was actually typed in.
-                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout, separator, Now(),
-                                PunctuationLead(hwnd, Now()), layout);
+                // Still record the text with the layout it was actually typed in.  A
+                // punctuation keystroke was typed in the NEW layout: keep it in the literal
+                // tail so the manual toggle does not convert it with the old-layout word.
+                string mismatchTail = (hasPunctuation ? punctuation.ToString() : "") + separator;
+                string mismatchLeadLayout;
+                string mismatchLead = PunctuationLead(hwnd, Now(), out mismatchLeadLayout);
+                _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout, mismatchTail, Now(),
+                                mismatchLead, mismatchLeadLayout);
                 return false;
             }
 
@@ -762,7 +821,7 @@ namespace KeyFlow
             {
                 if (!request.Active)
                 {
-                    _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, layout);
+                    _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, leadLayout);
                 }
                 else
                 {
@@ -777,7 +836,7 @@ namespace KeyFlow
             {
                 PinnedSkips++;
                 // keep the segment so a further double-Shift still toggles the same text
-                _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, layout);
+                _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, leadLayout);
                 return false;
             }
             Decisions++;
@@ -787,7 +846,9 @@ namespace KeyFlow
                 if (plan.Action == CorrectionAction.CaseFix)
                 {
                     // v0.11: stuck Shift only -- the layout stays, only the case is reprinted.
-                    _corrector.Retype(bufferText.Length, plan.FinalText, layout);
+                    // plan.FinalText includes the punctuation that the application itself will
+                    // insert after this retype; plan.CaseFixed is what goes out here.
+                    _corrector.Retype(bufferText.Length, plan.CaseFixed, layout);
                     CaseFixes++;
                     if (_config.LogDecisions)
                         Logger.Write("active " + plan.BaseInfo + " action=case-fix -> " + Quote(plan.FinalText)
@@ -807,7 +868,7 @@ namespace KeyFlow
             // v0.8: also remember whether this was an AUTO-correction and what the user
             // had typed, so an immediate undo can teach the word (learnedWords).
             _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(),
-                            plan.LeadIncluded ? "" : lead, layout,
+                            plan.LeadIncluded ? "" : lead, leadLayout,
                             plan.AutoConverted, plan.Typed, layout);
             // Suppress the original punctuation keystroke ONLY when we have already typed the
             // converted text ourselves (it includes the punctuation). Otherwise the keystroke
@@ -972,15 +1033,17 @@ namespace KeyFlow
                              + " (e.g. digits/punctuation shared by both layouts)");
                 return false;
             }
-            if (segLead.Length + segText.Length > _config.MaxAutoRetypeLength)
-            {
-                Logger.Write("double-shift no-op: segment longer than maxAutoRetypeLength");
-                return false;
-            }
-
             string before = segLead + segText + segSeparator;
             string after = segConverted + segSeparator;
             int segBackspaces = segLead.Length + segText.Length + segSeparator.Length;
+            // The limit guards the whole user-visible replacement: leading punctuation,
+            // word and the accumulated literal tail are all erased by this gesture.
+            if (segBackspaces > _config.MaxAutoRetypeLength)
+            {
+                Logger.Write("double-shift no-op: segment longer than maxAutoRetypeLength ("
+                             + segBackspaces + " > " + _config.MaxAutoRetypeLength + ")");
+                return false;
+            }
 
             if (_config.Mode != AppConfig.ModeActive)
             {

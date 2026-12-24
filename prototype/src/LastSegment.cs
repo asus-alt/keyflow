@@ -15,7 +15,10 @@ namespace KeyFlow
         public IntPtr Hwnd;
         public string Text;        // word text in the layout it was typed in
         public string Layout;      // layout of Text ("en"/"ru"/"uk")
-        public string Separator;   // " ", "\r", "\t" or "" (punctuation already part of Text)
+        // Literal text between the token and the caret: spaces appended after the word
+        // (possibly several) or a punctuation character in an edge case where it was typed
+        // in a different layout than Text.  It is never layout-converted.
+        public string Separator;
         public long TimestampMs;
         // Leading punctuation typed right before the word (a quote, a bracket) plus the
         // layout it was typed in: the gesture converts it together with the word, but it
@@ -42,7 +45,16 @@ namespace KeyFlow
         public bool Enabled
         {
             get { lock (_sync) return _enabled; }
-            set { lock (_sync) _enabled = value; }
+            set
+            {
+                lock (_sync)
+                {
+                    _enabled = value;
+                    // Switching the feature off discards the snapshot: if it is enabled
+                    // again later (same process), the old document tail is not trustworthy.
+                    if (!value) _last = null;
+                }
+            }
         }
 
         public long TimeoutMs
@@ -52,6 +64,11 @@ namespace KeyFlow
         }
 
         public LastSegmentRecord Last { get { lock (_sync) return _last; } }
+
+        /// <summary>How many trailing separator characters may be accumulated before the
+        /// record is dropped.  A long run of spaces can no longer be tied reliably to the
+        /// segment, so the gesture fails closed instead of guessing how many Backspaces to send.</summary>
+        public const int MaxSeparatorLength = 4;
 
         public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs)
         {
@@ -111,6 +128,36 @@ namespace KeyFlow
         public void Invalidate()
         {
             lock (_sync) { _last = null; }
+        }
+
+        /// <summary>Extend the CURRENT segment with literal text typed at its right edge
+        /// (the pipeline calls this for a Space pressed while the word buffer is empty).
+        /// The old guard only remembered the first terminator; further spaces were left in
+        /// the document but not in Separator, so the toggle erased one character too few.
+        /// Returns true when the tail was extended.  A stale/foreign segment is not touched;
+        /// an over-long tail invalidates the record.</summary>
+        public bool AppendSeparator(IntPtr hwnd, string separator, long nowMs)
+        {
+            if (hwnd == IntPtr.Zero || string.IsNullOrEmpty(separator)) return false;
+            lock (_sync)
+            {
+                if (!_enabled || _last == null || _last.Hwnd != hwnd) return false;
+                long age = nowMs - _last.TimestampMs;
+                if (age < 0 || age > _timeoutMs)
+                {
+                    _last = null;
+                    return false;
+                }
+                string current = _last.Separator ?? "";
+                if (current.Length + separator.Length > MaxSeparatorLength)
+                {
+                    _last = null;
+                    return false;
+                }
+                _last.Separator = current + separator;
+                _last.TimestampMs = nowMs;
+                return true;
+            }
         }
 
         /// <summary>Return the segment when it belongs to <paramref name="hwnd"/> and is still fresh.</summary>
