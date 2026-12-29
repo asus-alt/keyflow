@@ -33,6 +33,11 @@ namespace KeyFlow
         public string SourceText;
         /// <summary>Layout of <see cref="SourceText"/> (the layout the user typed in).</summary>
         public string SourceLayout;
+        // ---- v0.15.4: key modifier bits aligned with Text / LeadText ----
+        /// <summary>Per-character Shift/CapsLock bits (LayoutMap.Mod) of Text.</summary>
+        public byte[] Mods;
+        /// <summary>Per-character Shift/CapsLock bits (LayoutMap.Mod) of LeadText.</summary>
+        public byte[] LeadMods;
     }
 
     public sealed class LastSegmentManager
@@ -72,13 +77,20 @@ namespace KeyFlow
 
         public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs)
         {
-            Record(hwnd, text, layout, separator, nowMs, null, null);
+            Record(hwnd, text, layout, separator, nowMs, null, null, null, null);
         }
 
         public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs,
                            string leadText, string leadLayout)
         {
-            Record(hwnd, text, layout, separator, nowMs, leadText, leadLayout, false, null, null);
+            Record(hwnd, text, layout, separator, nowMs, leadText, leadLayout, false, null, null, null, null);
+        }
+
+        /// <summary>v0.15.4: record text together with its key modifier bits.</summary>
+        public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs,
+                           string leadText, string leadLayout, byte[] mods, byte[] leadMods)
+        {
+            Record(hwnd, text, layout, separator, nowMs, leadText, leadLayout, false, null, null, mods, leadMods);
         }
 
         /// <summary>v0.8: also remember whether the text was auto-corrected and what the user
@@ -86,6 +98,17 @@ namespace KeyFlow
         public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs,
                            string leadText, string leadLayout,
                            bool autoConverted, string sourceText, string sourceLayout)
+        {
+            Record(hwnd, text, layout, separator, nowMs, leadText, leadLayout,
+                   autoConverted, sourceText, sourceLayout, null, null);
+        }
+
+        /// <summary>v0.15.4: full record, including per-character key modifier bits for Text
+        /// and LeadText (see LayoutMap.Convert).</summary>
+        public void Record(IntPtr hwnd, string text, string layout, string separator, long nowMs,
+                           string leadText, string leadLayout,
+                           bool autoConverted, string sourceText, string sourceLayout,
+                           byte[] mods, byte[] leadMods)
         {
             if (!_enabled || hwnd == IntPtr.Zero || string.IsNullOrEmpty(text)) return;
             LastSegmentRecord r = new LastSegmentRecord();
@@ -99,17 +122,26 @@ namespace KeyFlow
             r.AutoConverted = autoConverted;
             r.SourceText = sourceText;
             r.SourceLayout = sourceLayout;
+            r.Mods = mods;
+            r.LeadMods = leadMods;
             lock (_sync) { _last = r; }
         }
 
         /// <summary>Replace the remembered text/layout after a toggle, keeping window/separator.</summary>
         public void UpdateConverted(string text, string layout, long nowMs)
         {
-            UpdateConverted(text, layout, null, null, nowMs);
+            UpdateConverted(text, layout, null, null, nowMs, null, null);
         }
 
         /// <summary>Replace text, layout and leading punctuation after a toggle.</summary>
         public void UpdateConverted(string text, string layout, string leadText, string leadLayout, long nowMs)
+        {
+            UpdateConverted(text, layout, leadText, leadLayout, nowMs, null, null);
+        }
+
+        /// <summary>v0.15.4: update converted text and its key modifier bits.</summary>
+        public void UpdateConverted(string text, string layout, string leadText, string leadLayout, long nowMs,
+                                    byte[] mods, byte[] leadMods)
         {
             lock (_sync)
             {
@@ -118,6 +150,8 @@ namespace KeyFlow
                 _last.Layout = layout;
                 _last.LeadText = leadText == null ? "" : leadText;
                 _last.LeadLayout = leadLayout;
+                _last.Mods = mods;
+                _last.LeadMods = leadMods;
                 _last.TimestampMs = nowMs;
                 // the segment no longer represents an auto-correction, so a repeated
                 // gesture must not learn the same word again

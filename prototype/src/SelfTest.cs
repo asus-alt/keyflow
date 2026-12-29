@@ -3971,6 +3971,159 @@ namespace KeyFlow
             PressVk(pipeApos, Native.VK_SPACE, false, "en", fakeHwnd, null);
             Check(recApos.Retypes.Count == 0, "embedded punctuation: English contraction is kept", "retypes=" + recApos.Retypes.Count);
 
+            // ---- [22/22] v0.15.4: CapsLock case for words with punctuation letters ----
+            // With CapsLock on, a letter key produces uppercase, but ';' in EN stays ';'.
+            // Converting "E;T" used to produce "\u0423\u0436\u0415" (\u0423\u0436\u0415): the middle letter lost its caps.
+            Console.WriteLine();
+            Console.WriteLine("[22/22] v0.15.4: CapsLock case of words containing punctuation letters");
+            Mark("caps lock case");
+            long capsClock = 15000000;
+            AppConfig capsCfg = tailCfg.Clone();
+            capsCfg.EvaluateOnPunctuation = true;
+            int[] capsKeys = new int[] { 0x45, 0xBA, 0x54 }; // E, ;, T
+            Check(LayoutMap.CharForVk(0xBA, false, true, "ru") == '\u0416'
+                  && LayoutMap.CharForVk(0xBA, true, true, "ru") == '\u0436'
+                  && LayoutMap.CharForVk(0xBA, false, false, "ru") == '\u0436'
+                  && LayoutMap.CharForVk(0xBA, true, false, "ru") == '\u0416',
+                  "caps: RU ';' key is \u0416 under CapsLock, \u0436 under Shift+CapsLock",
+                  "got " + Show(LayoutMap.CharForVk(0xBA, false, true, "ru"))
+                  + "/" + Show(LayoutMap.CharForVk(0xBA, true, true, "ru")));
+            Check(LayoutMap.CharForVk(0xBA, false, true, "en") == ';', "caps: EN ';' remains punctuation under CapsLock", "");
+            CheckEq(LayoutMap.ConvertWithModifiers("E;T", "en", "ru",
+                         new byte[] { LayoutMap.Mod(false, true), LayoutMap.Mod(false, true), LayoutMap.Mod(false, true) }),
+                     "\u0423\u0416\u0415", "caps: conversion applies the real per-key Shift/CapsLock state");
+            // Every physical key in every layout must convert exactly with its real
+            // Shift/CapsLock state (all 47 keys x 2 modifiers x 2 states x 6 directions).
+            string[] capLayouts = new string[] { LayoutMap.En, LayoutMap.Ru, LayoutMap.Uk };
+            int keyConvBad = 0;
+            string keyConvDetail = "";
+            for (int fl = 0; fl < capLayouts.Length; fl++)
+            {
+                for (int tl = 0; tl < capLayouts.Length; tl++)
+                {
+                    if (fl == tl) continue;
+                    for (int pos = 0; pos < 47; pos++)
+                    {
+                        for (int sh = 0; sh < 2; sh++)
+                        {
+                            for (int cp = 0; cp < 2; cp++)
+                            {
+                                char src = LayoutMap.CharForPos(pos, sh == 1, cp == 1, capLayouts[fl]);
+                                char expected = LayoutMap.CharForPos(pos, sh == 1, cp == 1, capLayouts[tl]);
+                                string got = LayoutMap.ConvertWithModifiers(src.ToString(), capLayouts[fl], capLayouts[tl],
+                                                                          new byte[] { LayoutMap.Mod(sh == 1, cp == 1) });
+                                if (got != expected.ToString())
+                                {
+                                    if (keyConvBad == 0)
+                                        keyConvDetail = capLayouts[fl] + "->" + capLayouts[tl] + " pos=" + pos
+                                                        + " shift=" + sh + " caps=" + cp + " " + Show(src)
+                                                        + " want " + Show(expected) + " got " + Show(got);
+                                    keyConvBad++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Check(keyConvBad == 0, "caps: all 47 keys convert exactly in both directions with Shift/CapsLock",
+                  "mismatches=" + keyConvBad + " first=" + keyConvDetail);
+
+            // (a) the reported case, automatic conversion on Space.
+            RecordingCorrector recCapsAuto = new RecordingCorrector();
+            KeyboardPipeline pipeCapsAuto = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), recCapsAuto,
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeCapsAuto, capsKeys, false, true, "en", fakeHwnd, null);
+            CheckEq(pipeCapsAuto.CurrentBuffer, "E;T", "caps: EN keys E ; T under CapsLock buffer as E;T");
+            pipeCapsAuto.HandleKeyDown(Native.VK_SPACE, false, true, "en", fakeHwnd, false, null);
+            CheckPlan(recCapsAuto, 0, 3, "\u0423\u0416\u0415", "ru",
+                      "caps: Space converts E;T under CapsLock to \u0423\u0416\u0415, not \u0423\u0436\u0415");
+            DoubleShiftTap(pipeCapsAuto, fakeHwnd, null, capsClock);
+            CheckPlan(recCapsAuto, 1, 4, "E;T ", "en",
+                      "caps: the gesture after auto-conversion restores the full raw E;T with its space");
+
+            // (b) manual double Shift before the word is terminated.
+            RecordingCorrector recCapsManual = new RecordingCorrector();
+            KeyboardPipeline pipeCapsManual = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), recCapsManual,
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeCapsManual, capsKeys, false, true, "en", fakeHwnd, null);
+            DoubleShiftTap(pipeCapsManual, fakeHwnd, null, capsClock);
+            CheckPlan(recCapsManual, 0, 3, "\u0423\u0416\u0415", "ru",
+                      "caps: double Shift converts E;T under CapsLock to \u0423\u0416\u0415");
+            CheckEq(pipeCapsManual.CurrentBuffer, "\u0423\u0416\u0415", "caps: the converted buffer keeps the CapsLock case");
+            pipeCapsManual.HandleKeyDown(Native.VK_SPACE, false, true, "ru", fakeHwnd, false, null);
+            Check(recCapsManual.Retypes.Count == 1, "caps: Space after a manual all-caps conversion does not retype it",
+                  "retypes=" + recCapsManual.Retypes.Count);
+
+            // (c) Shift+CapsLock produces lowercase letters even on punctuation-as-letter keys.
+            RecordingCorrector recCapsShift = new RecordingCorrector();
+            KeyboardPipeline pipeCapsShift = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), recCapsShift,
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeCapsShift, capsKeys, true, true, "en", fakeHwnd, null);
+            CheckEq(pipeCapsShift.CurrentBuffer, "e:t", "caps: Shift+CapsLock EN E ; T buffer as e:t");
+            pipeCapsShift.HandleKeyDown(Native.VK_SPACE, false, true, "en", fakeHwnd, false, null);
+            CheckPlan(recCapsShift, 0, 3, "\u0443\u0436\u0435", "ru",
+                      "caps: Shift+CapsLock e:t converts to lowercase \u0443\u0436\u0435");
+
+            // (d) typing in the RU layout itself: CapsLock must uppercase \u0436 \u0445 \u0431 \u044e ... keys too.
+            RecordingCorrector recRuCaps = new RecordingCorrector();
+            KeyboardPipeline pipeRuCaps = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), recRuCaps,
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeRuCaps, capsKeys, false, true, "ru", fakeHwnd, null);
+            CheckEq(pipeRuCaps.CurrentBuffer, "\u0423\u0416\u0415", "caps: RU layout with CapsLock buffers \u0423\u0416\u0415");
+            pipeRuCaps.HandleKeyDown(Native.VK_SPACE, false, true, "ru", fakeHwnd, false, null);
+            Check(recRuCaps.Retypes.Count == 0, "caps: an all-caps RU word is kept as typed",
+                  "retypes=" + recRuCaps.Retypes.Count);
+            KeyboardPipeline pipeRuShift = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), new RecordingCorrector(),
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeRuShift, capsKeys, true, true, "ru", fakeHwnd, null);
+            CheckEq(pipeRuShift.CurrentBuffer, "\u0443\u0436\u0435", "caps: RU layout with Shift+CapsLock buffers \u0443\u0436\u0435");
+
+            // (e) a kept English token recorded with CapsLock must toggle with the right case after Space.
+            int[] helloCapsKeys = new int[] { 0x48, 0x45, 0x4C, 0x4C, 0x4F, 0xBA }; // HELLO;
+            RecordingCorrector recCapsSeg = new RecordingCorrector();
+            KeyboardPipeline pipeCapsSeg = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), recCapsSeg,
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeCapsSeg, helloCapsKeys, false, true, "en", fakeHwnd, null);
+            pipeCapsSeg.HandleKeyDown(Native.VK_SPACE, false, true, "en", fakeHwnd, false, null);
+            Check(recCapsSeg.Retypes.Count == 0, "caps: kept HELLO; is not auto-converted", "retypes=" + recCapsSeg.Retypes.Count);
+            LastSegmentRecord capsSeg = pipeCapsSeg.PeekSegment(fakeHwnd, capsClock);
+            Check(capsSeg != null && capsSeg.Text == "HELLO;" && capsSeg.Mods != null && capsSeg.Mods.Length == 6
+                  && capsSeg.Mods[5] == LayoutMap.Mod(false, true),
+                  "caps: the kept segment stores key modifiers for all six characters",
+                  capsSeg == null ? "(null)" : capsSeg.Text + "/mods=" + (capsSeg.Mods == null ? "null" : capsSeg.Mods.Length.ToString()));
+            DoubleShiftTap(pipeCapsSeg, fakeHwnd, null, capsClock);
+            CheckPlan(recCapsSeg, 0, 7, "\u0420\u0423\u0414\u0414\u0429\u0416 ", "ru",
+                      "caps: toggling kept HELLO; gives all-caps \u0420\u0423\u0414\u0414\u0429\u0416");
+            DoubleShiftTap(pipeCapsSeg, fakeHwnd, null, capsClock);
+            CheckPlan(recCapsSeg, 1, 7, "HELLO; ", "en",
+                      "caps: toggling back restores HELLO; with its space");
+
+            // (f) leading punctuation under CapsLock ('\'' -> \u044d, ';' -> \u0436).
+            int[] leadCapsKeys = new int[] { 0xDE, 0x4E, 0x4A }; // ' N J
+            RecordingCorrector recCapsLead = new RecordingCorrector();
+            KeyboardPipeline pipeCapsLead = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), recCapsLead,
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeCapsLead, leadCapsKeys, false, true, "en", fakeHwnd, null);
+            CheckEq(pipeCapsLead.CurrentBuffer, "NJ", "caps: leading quote stays a lead, the buffer is NJ");
+            pipeCapsLead.HandleKeyDown(Native.VK_SPACE, false, true, "en", fakeHwnd, false, null);
+            CheckPlan(recCapsLead, 0, 3, "\u042d\u0422\u041e", "ru",
+                      "caps: Space converts 'NJ under CapsLock to \u042d\u0422\u041e");
+            RecordingCorrector recCapsLeadManual = new RecordingCorrector();
+            KeyboardPipeline pipeCapsLeadManual = new KeyboardPipeline(capsCfg,
+                new Detector(models, DetectorOptions.FromConfig(capsCfg)), recCapsLeadManual,
+                delegate { return capsClock; }, new GameDetector(capsCfg, new FakeWindowProbe()));
+            FeedKeys(pipeCapsLeadManual, leadCapsKeys, false, true, "en", fakeHwnd, null);
+            DoubleShiftTap(pipeCapsLeadManual, fakeHwnd, null, capsClock);
+            CheckPlan(recCapsLeadManual, 0, 3, "\u042d\u0422\u041e", "ru",
+                      "caps: double Shift converts 'NJ under CapsLock to \u042d\u0422\u041e");
+
             // restore the live layout discovery for anything that runs after the selftest
             LayoutMap.SetInstalledLayoutsForTest(null);
             // ---- summary ----
@@ -4135,6 +4288,14 @@ namespace KeyFlow
         private static void PressVk(KeyboardPipeline pipeline, int vk, bool shift, string layout, IntPtr hwnd, string proc)
         {
             pipeline.HandleKeyDown(vk, shift, false, layout, hwnd, false, proc);
+        }
+
+        /// <summary>v0.15.4: feed physical keys with an explicit Shift/CapsLock state.</summary>
+        private static void FeedKeys(KeyboardPipeline pipeline, int[] vks, bool shift, bool caps,
+                                     string layout, IntPtr hwnd, string proc)
+        {
+            for (int i = 0; i < vks.Length; i++)
+                pipeline.HandleKeyDown(vks[i], shift, caps, layout, hwnd, false, proc);
         }
 
         /// <summary>v0.15.1: a list that was used for a dictionary lookup and is then dropped.

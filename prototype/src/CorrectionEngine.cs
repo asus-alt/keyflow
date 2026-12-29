@@ -35,6 +35,11 @@ namespace KeyFlow
         public long PinMs;
         public bool Active;
         public bool LogDecisions;
+        // v0.15.4: per-character Shift/CapsLock modifier bits (LayoutMap.Mod).
+        // Mods aligns with BufferText; LeadMods aligns with Lead.
+        public byte[] Mods;
+        public byte[] LeadMods;
+        public byte PunctuationMod;
     }
 
     public enum CorrectionAction
@@ -71,6 +76,10 @@ namespace KeyFlow
         public bool AutoConverted;
         public bool SuppressPunctuation;
         public bool LeadIncluded;
+        // v0.15.4: key modifier bits aligned with FinalText and with the separately
+        // recorded lead (when the lead was not folded into FinalText).
+        public byte[] FinalMods;
+        public byte[] RecordLeadMods;
         public int Backspaces;
         public bool PinMatched;
         public bool DomainRuleHit;
@@ -109,6 +118,17 @@ namespace KeyFlow
             p.FinalText = bufferText;
             p.FinalLayout = layout;
 
+            // v0.15.4: key modifiers.  A key that prints punctuation in the current
+            // layout but a letter in the other layout (e.g. EN ';' -> RU \u0436) has no
+            // case of its own in the buffer; remember Shift/CapsLock for every key so the
+            // converted letter gets the case the user actually typed and toggles back to
+            // the same punctuation.
+            byte[] wordMods = LayoutMap.NormalizeMods(bufferText, r.Mods);
+            byte[] leadMods = LayoutMap.NormalizeMods(lead, r.LeadMods);
+            byte[] rawMods = r.HasPunctuation ? LayoutMap.AppendMod(wordMods, r.PunctuationMod) : wordMods;
+            p.FinalMods = rawMods;
+            p.RecordLeadMods = leadMods;
+
             // ---- v0.11: stuck Shift ("SLovo" -> "Slovo"), ALWAYS before the layout decision.
             // The case fix is decided against the CURRENT layout's 30k dictionary (the word is
             // not reprinted blindly); the layout conversion below then converts the already
@@ -118,6 +138,8 @@ namespace KeyFlow
                 caseFixed = StuckShift.Suggest(bufferText, layout, _detector.IsKnownWord);
             string typedCore = caseFixed != null ? caseFixed : bufferText;
             string typed = r.HasPunctuation ? typedCore + r.Punctuation : typedCore;
+            byte[] typedMods = LayoutMap.NormalizeMods(typedCore, wordMods);
+            if (r.HasPunctuation) typedMods = LayoutMap.AppendMod(typedMods, r.PunctuationMod);
             // What is actually in the document if no retype is performed.  `typed` is the
             // detector's hypothetical input after a possible stuck-Shift fix; it must not
             // be recorded as the document text when that fix is not applied (monitor mode,
@@ -190,7 +212,7 @@ namespace KeyFlow
             {
                 string domainLower = bufferText.ToLowerInvariant();
                 string domainOther = LayoutMap.Other(layout);
-                string domainConverted = LayoutMap.Convert(bufferText, layout, domainOther);
+                string domainConverted = LayoutMap.ConvertWithModifiers(bufferText, layout, domainOther, wordMods);
                 if (DomainSuffix.IsTld(domainLower))
                 {
                     d = new Decision();
@@ -241,6 +263,17 @@ namespace KeyFlow
                     }
                 }
             }
+            // Re-apply the exact key modifiers to the detached detector's converted
+            // text.  The statistical decision itself is case-insensitive; only the
+            // printed result needs the case/shifted punctuation that the typing keys imply.
+            if (!p.DomainRuleHit && d != null && d.TargetLayout != null && d.TargetLayout != LayoutMap.Unknown)
+            {
+                if (leadInDetector)
+                    d.Converted = LayoutMap.ConvertWithModifiers(lead + typed, layout, d.TargetLayout,
+                                                                  LayoutMap.ConcatMods(leadMods, typedMods));
+                else
+                    d.Converted = LayoutMap.ConvertWithModifiers(typed, layout, d.TargetLayout, typedMods);
+            }
             p.Decision = d;
             p.BaseInfo = "app=" + (proc == null ? "?" : proc) + " layout=" + layout
                          + " typed=" + Quote(typed) + " diff=" + d.Diff.ToString("0.00")
@@ -266,6 +299,9 @@ namespace KeyFlow
                     // FinalText describes the document AFTER the original punctuation key
                     // reaches the application; the retype itself uses p.CaseFixed only.
                     p.FinalText = r.HasPunctuation ? caseFixed + r.Punctuation : caseFixed;
+                    byte[] caseMods = LayoutMap.NormalizeMods(caseFixed, wordMods);
+                    if (r.HasPunctuation) caseMods = LayoutMap.AppendMod(caseMods, r.PunctuationMod);
+                    p.FinalMods = caseMods;
                 }
                 else if (r.LogDecisions)
                 {
@@ -286,7 +322,7 @@ namespace KeyFlow
             // text: a leading symbol may itself be a shifted letter of the other layout, so it
             // must be converted too.
             string leadConverted = lead.Length == 0 ? ""
-                                 : LayoutMap.Convert(lead, r.LeadLayout ?? layout, d.TargetLayout);
+                                 : LayoutMap.ConvertWithModifiers(lead, r.LeadLayout ?? layout, d.TargetLayout, leadMods);
             p.Action = CorrectionAction.Convert;
             p.LeadConverted = leadConverted;
             p.Backspaces = lead.Length + bufferText.Length;
@@ -297,6 +333,8 @@ namespace KeyFlow
             // the converted lead.  Otherwise it still has to be prepended explicitly.
             p.FinalText = leadInDetector ? d.Converted : leadConverted + d.Converted;
             p.FinalLayout = d.TargetLayout;
+            p.FinalMods = LayoutMap.ConcatMods(leadMods, typedMods);
+            p.RecordLeadMods = null;
             return p;
         }
 

@@ -103,18 +103,35 @@ namespace KeyFlow
         {
             int pos;
             if (!VkPositions.TryGetValue(vk, out pos)) return '\0';
+            return CharForPos(pos, shift, caps, layout);
+        }
+
+        /// <summary>v0.15.4: character produced by physical key <paramref name="pos"/>
+        /// (index in the 47-key row tables) with the Shift/CapsLock state in a layout.</summary>
+        public static char CharForPos(int pos, bool shift, bool caps, string layout)
+        {
+            if (pos < 0 || pos >= EnUnshifted.Length) return '\0';
             char enBase = EnUnshifted[pos];
-            char enChar;
-            if (char.IsLetter(enBase))
+            char enChar = shift ? EnShifted[pos] : enBase;
+            char mapped = FromEnChar(enChar, layout);
+            // CapsLock affects the letters of the ACTIVE layout.  In RU/UK the keys
+            // ';', '[', ']', ',', '.', '`', '\'' are letters (\u0436 \u0445 \u044a \u0431 \u044e \u0451 \u044d),
+            // so CapsLock must uppercase them too; checking only the EN base key
+            // would return a lowercase letter for them.  Shift+CapsLock yields lower.
+            if (caps && char.IsLetter(mapped))
             {
-                bool upper = shift ^ caps;
-                enChar = upper ? EnShifted[pos] : enBase;
+                mapped = char.IsUpper(mapped) ? char.ToLowerInvariant(mapped) : char.ToUpperInvariant(mapped);
             }
-            else
-            {
-                enChar = shift ? EnShifted[pos] : enBase;
-            }
-            return FromEnChar(enChar, layout);
+            return mapped;
+        }
+
+        /// <summary>v0.15.4: modifier bits stored per typed character.</summary>
+        public const byte ModShift = 1;
+        public const byte ModCaps = 2;
+
+        public static byte Mod(bool shift, bool caps)
+        {
+            return (byte)((shift ? ModShift : 0) | (caps ? ModCaps : 0));
         }
 
         private static void AddPair(char en, char ru, Dictionary<char, char> a, Dictionary<char, char> b)
@@ -255,6 +272,84 @@ namespace KeyFlow
                 sb.Append(FromEnChar(ToEnChar(ch, from), to));
             }
             return sb.ToString();
+        }
+
+        /// <summary>v0.15.4: find the physical key index that produces <paramref name="ch"/>
+        /// in <paramref name="layout"/> (letters and punctuation, both Shift states).</summary>
+        public static bool TryFindKeyPos(char ch, string layout, out int pos)
+        {
+            pos = -1;
+            if (layout != En && layout != Ru && layout != Uk) return false;
+            char en = ToEnChar(ch, layout);
+            pos = EnUnshifted.IndexOf(en);
+            if (pos < 0) pos = EnShifted.IndexOf(en);
+            return pos >= 0;
+        }
+
+        /// <summary>v0.15.4: convert with the real Shift/CapsLock state of each key.  This is
+        /// exact for keys that are punctuation in one layout and a letter in the other: EN
+        /// ';' + CapsLock is RU '\u0416', and toggling back gives ';' again (not ':').</summary>
+        public static string ConvertWithModifiers(string text, string from, string to, byte[] mods)
+        {
+            if (text == null || from == to || from == Unknown || to == Unknown) return text;
+            StringBuilder sb = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                int pos;
+                if (mods != null && i < mods.Length && TryFindKeyPos(ch, from, out pos))
+                {
+                    bool shift = (mods[i] & ModShift) != 0;
+                    bool caps = (mods[i] & ModCaps) != 0;
+                    sb.Append(CharForPos(pos, shift, caps, to));
+                }
+                else
+                {
+                    sb.Append(FromEnChar(ToEnChar(ch, from), to));
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>v0.15.4: make the Shift bit agree with the visible case of every source
+        /// letter (stuck-Shift fixes and converted buffers change the letter case, not the
+        /// CapsLock state), keeping non-letter keys' real modifier bits.</summary>
+        public static byte[] NormalizeMods(string text, byte[] mods)
+        {
+            int len = text == null ? 0 : text.Length;
+            byte[] res = new byte[len];
+            for (int i = 0; i < len; i++)
+            {
+                char c = text[i];
+                byte m = mods != null && i < mods.Length ? mods[i] : (char.IsUpper(c) ? ModShift : (byte)0);
+                if (char.IsLetter(c))
+                {
+                    bool caps = (m & ModCaps) != 0;
+                    bool shift = char.IsUpper(c) ^ caps;
+                    m = (byte)((shift ? ModShift : 0) | (caps ? ModCaps : 0));
+                }
+                res[i] = m;
+            }
+            return res;
+        }
+
+        public static byte[] ConcatMods(byte[] a, byte[] b)
+        {
+            int na = a == null ? 0 : a.Length;
+            int nb = b == null ? 0 : b.Length;
+            byte[] res = new byte[na + nb];
+            if (a != null) Array.Copy(a, 0, res, 0, na);
+            if (b != null) Array.Copy(b, 0, res, na, nb);
+            return res;
+        }
+
+        public static byte[] AppendMod(byte[] a, byte mod)
+        {
+            int n = a == null ? 0 : a.Length;
+            byte[] res = new byte[n + 1];
+            if (a != null) Array.Copy(a, 0, res, 0, n);
+            res[n] = mod;
+            return res;
         }
 
         public static bool IsLetter(char ch, string layout)

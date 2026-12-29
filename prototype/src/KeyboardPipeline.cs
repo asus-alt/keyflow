@@ -616,7 +616,7 @@ namespace KeyFlow
                     // but invalidate the recorded segment below: it must not be toggled
                     // against a different document/control afterwards.  Space is literal.
                     string separator = space ? " " : "";
-                    EvaluateAndMaybeCorrect(layout, '\0', false, hwnd, processOverride, separator);
+                    EvaluateAndMaybeCorrect(layout, '\0', false, hwnd, processOverride, separator, 0);
                     _dotPendingMs = 0;
                 }
                 else if (space)
@@ -661,7 +661,7 @@ namespace KeyFlow
                     _dotPendingMs = 0;
                     _buffer.StartedMs = nowMs;
                 }
-                _buffer.Append(ch, layout);
+                _buffer.Append(ch, layout, shift, caps);
                 // The overflow happened on this very key: do not leave the previous
                 // completed word toggleable while a long, untracked word is on screen.
                 if (_buffer.Dropped) _segment.Invalidate();
@@ -693,7 +693,7 @@ namespace KeyFlow
                 // terminator and keeps genuine English punctuation as typed.
                 if (ShouldBufferPunctuationAsLetter(ch, layout))
                 {
-                    _buffer.Append(ch, layout);
+                    _buffer.Append(ch, layout, shift, caps);
                     if (_buffer.Dropped)
                     {
                         ClearPin();
@@ -709,7 +709,7 @@ namespace KeyFlow
                 // an EN-layout '&' typed for a RU '?' is converted too
                 if (_config.EvaluateOnPunctuation)
                 {
-                    bool suppressed = EvaluateAndMaybeCorrect(layout, ch, true, hwnd, processOverride, "");
+                    bool suppressed = EvaluateAndMaybeCorrect(layout, ch, true, hwnd, processOverride, "", LayoutMap.Mod(shift, caps));
                     LastSegmentRecord afterEval = _segment.Last;
                     if (afterEval != null && afterEval.Text != null)
                     {
@@ -728,13 +728,18 @@ namespace KeyFlow
                 // replace the whole run.  If the layout changed mid-word, keep the symbol in
                 // Separator: it was typed in another layout and must be preserved verbatim.
                 string rawLeadLayout;
-                string rawLead = PunctuationLead(hwnd, Now(), out rawLeadLayout);
+                byte[] rawLeadMods;
+                string rawLead = PunctuationLead(hwnd, Now(), out rawLeadLayout, out rawLeadMods);
                 string rawLayout = _buffer.StartLayout ?? layout;
                 string rawText = _buffer.Text;
                 string rawSeparator = "";
                 if (string.Equals(rawLayout, layout, StringComparison.Ordinal)) rawText += ch;
                 else rawSeparator = ch.ToString();
-                _segment.Record(hwnd, rawText, rawLayout, rawSeparator, Now(), rawLead, rawLeadLayout);
+                byte[] rawTextMods = _buffer.Mods;
+                if (string.Equals(rawLayout, layout, StringComparison.Ordinal))
+                    rawTextMods = LayoutMap.AppendMod(rawTextMods, LayoutMap.Mod(shift, caps));
+                _segment.Record(hwnd, rawText, rawLayout, rawSeparator, Now(), rawLead, rawLeadLayout,
+                                rawTextMods, rawLeadMods);
                 ClearPin();
                 _buffer.Reset();
                 _dotPendingMs = (ch == '.') ? nowMs : 0;
@@ -763,7 +768,9 @@ namespace KeyFlow
                 leadText = prevLead.Text + ch;
                 leadLayout = prevLead.Layout;
             }
-            _segment.Record(hwnd, leadText, leadLayout, "", leadNow);
+            byte[] leadMods = prevLead != null && leadText.Length > 1 ? prevLead.Mods : null;
+            leadMods = LayoutMap.AppendMod(leadMods, LayoutMap.Mod(shift, caps));
+            _segment.Record(hwnd, leadText, leadLayout, "", leadNow, null, null, leadMods, null);
             _dotPendingMs = 0;
             _wordAfterDot = false;
             _dotPrevLatin = false;
@@ -800,7 +807,8 @@ namespace KeyFlow
         /// v0.15: the rule chain lives in CorrectionEngine.Plan(); this method builds the
         /// request, executes the returned plan via the corrector/segment and updates counters.</summary>
         private bool EvaluateAndMaybeCorrect(string layout, char punctuation, bool hasPunctuation,
-                                            IntPtr hwnd, string processOverride, string separator)
+                                            IntPtr hwnd, string processOverride, string separator,
+                                            byte punctuationMod)
         {
             // v0.9: defensive re-check: Tab from a text box into a password box of the SAME
             // window can change the context while the word is already in the buffer.
@@ -826,14 +834,16 @@ namespace KeyFlow
                 // tail so the manual toggle does not convert it with the old-layout word.
                 string mismatchTail = (hasPunctuation ? punctuation.ToString() : "") + separator;
                 string mismatchLeadLayout;
-                string mismatchLead = PunctuationLead(hwnd, Now(), out mismatchLeadLayout);
+                byte[] mismatchLeadMods;
+                string mismatchLead = PunctuationLead(hwnd, Now(), out mismatchLeadLayout, out mismatchLeadMods);
                 _segment.Record(hwnd, _buffer.Text, _buffer.StartLayout, mismatchTail, Now(),
-                                mismatchLead, mismatchLeadLayout);
+                                mismatchLead, mismatchLeadLayout, _buffer.Mods, mismatchLeadMods);
                 return false;
             }
 
             string leadLayout;
-            string lead = PunctuationLead(hwnd, Now(), out leadLayout);
+            byte[] leadMods;
+            string lead = PunctuationLead(hwnd, Now(), out leadLayout, out leadMods);
             string bufferText = _buffer.Text;
             string proc = processOverride != null ? processOverride : ProcessNameForWindow(hwnd);
 
@@ -844,6 +854,9 @@ namespace KeyFlow
             request.BufferText = bufferText;
             request.Lead = lead;
             request.LeadLayout = leadLayout;
+            request.LeadMods = leadMods;
+            request.Mods = _buffer.Mods;
+            request.PunctuationMod = hasPunctuation ? punctuationMod : (byte)0;
             request.Punctuation = punctuation;
             request.HasPunctuation = hasPunctuation;
             request.Separator = separator;
@@ -870,7 +883,8 @@ namespace KeyFlow
             {
                 if (!request.Active)
                 {
-                    _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, leadLayout);
+                    _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, leadLayout,
+                                    plan.FinalMods, plan.RecordLeadMods);
                 }
                 else
                 {
@@ -885,7 +899,8 @@ namespace KeyFlow
             {
                 PinnedSkips++;
                 // keep the segment so a further double-Shift still toggles the same text
-                _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, leadLayout);
+                _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(), lead, leadLayout,
+                                plan.FinalMods, plan.RecordLeadMods);
                 return false;
             }
             Decisions++;
@@ -918,7 +933,8 @@ namespace KeyFlow
             // had typed, so an immediate undo can teach the word (learnedWords).
             _segment.Record(hwnd, plan.FinalText, plan.FinalLayout, separator, Now(),
                             plan.LeadIncluded ? "" : lead, leadLayout,
-                            plan.AutoConverted, plan.Typed, layout);
+                            plan.AutoConverted, plan.Typed, layout,
+                            plan.FinalMods, plan.LeadIncluded ? null : plan.RecordLeadMods);
             // Suppress the original punctuation keystroke ONLY when we have already typed the
             // converted text ourselves (it includes the punctuation). Otherwise the keystroke
             // must reach the application, or the symbol would vanish (regression fixed in 0.7).
@@ -943,7 +959,15 @@ namespace KeyFlow
         /// <summary>Same as above, but also returns the layout the leading punctuation was typed in.</summary>
         private string PunctuationLead(IntPtr hwnd, long nowMs, out string leadLayout)
         {
+            byte[] ignored;
+            return PunctuationLead(hwnd, nowMs, out leadLayout, out ignored);
+        }
+
+        /// <summary>v0.15.4: same as above, also returns the key modifier bits of the lead text.</summary>
+        private string PunctuationLead(IntPtr hwnd, long nowMs, out string leadLayout, out byte[] leadMods)
+        {
             leadLayout = null;
+            leadMods = null;
             if (_buffer.IsEmpty || _buffer.StartedMs == 0) return "";
             string why;
             LastSegmentRecord seg = _segment.PeekEx(hwnd, nowMs, out why);
@@ -955,6 +979,7 @@ namespace KeyFlow
             if (seg.TimestampMs > _buffer.StartedMs) return "";
             if (_buffer.StartedMs - seg.TimestampMs > LeadWindowMs) return "";
             leadLayout = seg.Layout;
+            leadMods = seg.Mods;
             return text;
         }
 
@@ -1007,12 +1032,14 @@ namespace KeyFlow
                 // include leading punctuation typed right before this word (quote/bracket):
                 // the whole hand-typed run must be converted by one gesture
                 string leadLayout;
-                string lead = PunctuationLead(hwnd, Now(), out leadLayout);
+                byte[] leadMods;
+                string lead = PunctuationLead(hwnd, Now(), out leadLayout, out leadMods);
                 string text = lead + _buffer.Text;
                 string target = LayoutMap.Other(layout);
+                byte[] bufferMods = LayoutMap.NormalizeMods(_buffer.Text, _buffer.Mods);
                 string converted = (lead.Length == 0 ? ""
-                                    : LayoutMap.Convert(lead, leadLayout ?? layout, target))
-                                   + LayoutMap.Convert(_buffer.Text, layout, target);
+                                    : LayoutMap.ConvertWithModifiers(lead, leadLayout ?? layout, target, leadMods))
+                                   + LayoutMap.ConvertWithModifiers(_buffer.Text, layout, target, bufferMods);
                 if (target == LayoutMap.Unknown || string.Equals(target, layout, StringComparison.Ordinal))
                 {
                     Logger.Write("double-shift no-op: no other layout for '" + layout + "'");
@@ -1038,7 +1065,9 @@ namespace KeyFlow
                 }
                 int backspaces = text.Length;
                 _corrector.Retype(backspaces, converted, target);
-                _buffer.SetText(converted, target);
+                // The physical keys are the same in either layout, so the new buffer keeps
+                // the same Shift/CapsLock modifier bits; toggling back reproduces the raw text.
+                _buffer.SetText(converted, target, LayoutMap.ConcatMods(leadMods, bufferMods));
                 _segment.Invalidate();
                 // v0.11: the next terminator must not auto-convert this text back
                 PinToggledText(converted, target, hwnd);
@@ -1067,9 +1096,11 @@ namespace KeyFlow
             // leading punctuation may have been typed in a different layout than the word
             string segLead = seg.LeadText == null ? "" : seg.LeadText;
             string segLeadLayout = seg.LeadLayout == null ? segLayout : seg.LeadLayout;
+            byte[] segLeadMods = LayoutMap.NormalizeMods(segLead, seg.LeadMods);
+            byte[] segMods = LayoutMap.NormalizeMods(segText, seg.Mods);
             string segLeadConverted = segLead.Length == 0 ? ""
-                                    : LayoutMap.Convert(segLead, segLeadLayout, segTarget);
-            string segConverted = segLeadConverted + LayoutMap.Convert(segText, segLayout, segTarget);
+                                    : LayoutMap.ConvertWithModifiers(segLead, segLeadLayout, segTarget, segLeadMods);
+            string segConverted = segLeadConverted + LayoutMap.ConvertWithModifiers(segText, segLayout, segTarget, segMods);
             if (segTarget == LayoutMap.Unknown || string.Equals(segTarget, segLayout, StringComparison.Ordinal))
             {
                 Logger.Write("double-shift no-op: no other layout for '" + segLayout + "'");
@@ -1113,7 +1144,8 @@ namespace KeyFlow
                          && now - seg.TimestampMs <= LearnWindowMs;
 
             _corrector.Retype(segBackspaces, after, segTarget);
-            _segment.UpdateConverted(segConverted, segTarget, now);
+            _segment.UpdateConverted(segConverted, segTarget, null, null, now,
+                                     LayoutMap.ConcatMods(segLeadMods, segMods), null);
             _buffer.Reset();
             // v0.11: pin the text WITHOUT the separator -- if the user presses Enter/Tab
             // instead of typing a new word, that terminator must not convert it back
