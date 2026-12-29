@@ -3826,6 +3826,151 @@ namespace KeyFlow
             PressVk(pipeOver2, Native.VK_SPACE, false, "en", fakeHwnd, null);
             CheckPlan(recOver2, 0, 7, "?\u043f\u0440\u0438\u0432\u0435\u0442", "ru", "tail: after overflow+'&' the next word is converted with the '&' lead");
 
+            // ---- [21/21] v0.15.3: a punctuation key that is a letter in the other layout ----
+            // stays in the current word.  "e;t" is the physical spelling of "\u0443\u0436\u0435"
+            // in EN: ';' is the RU letter \u0436, so treating it as a word terminator used to
+            // leave only the final 't' in the buffer and double Shift converted just that 't'.
+            Console.WriteLine();
+            Console.WriteLine("[21/21] v0.15.3: punctuation keys that are letters in the other layout");
+            Mark("embedded punctuation");
+            long embClock = 13000000;
+            AppConfig embCfg = tailCfg.Clone();
+            embCfg.EvaluateOnPunctuation = true;
+            Check(LayoutMap.IsAmbiguousLetterKey(';', "en") && LayoutMap.IsAmbiguousLetterKey('[', "en")
+                  && LayoutMap.IsAmbiguousLetterKey(',', "en") && LayoutMap.IsAmbiguousLetterKey('.', "en")
+                  && LayoutMap.IsAmbiguousLetterKey('`', "en") && LayoutMap.IsAmbiguousLetterKey('\'', "en"),
+                  "embedded punctuation: EN '; [ , . ` ' are letters in the RU layout", "");
+            Check(!LayoutMap.IsAmbiguousLetterKey('?', "en") && !LayoutMap.IsAmbiguousLetterKey(';', "ru")
+                  && !LayoutMap.IsAmbiguousLetterKey('a', "en") && !LayoutMap.IsAmbiguousLetterKey('1', "en"),
+                  "embedded punctuation: ordinary punctuation/letters/layout are not ambiguous", "");
+
+            // (a) the exact report: e;t (RU \u0443\u0436\u0435 typed in EN) + double Shift.
+            RecordingCorrector recEmb = new RecordingCorrector();
+            KeyboardPipeline pipeEmb = new KeyboardPipeline(embCfg,
+                new Detector(models, DetectorOptions.FromConfig(embCfg)), recEmb,
+                delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+            FeedChars(pipeEmb, "e;t", "en", fakeHwnd, null);
+            CheckEq(pipeEmb.CurrentBuffer, "e;t", "embedded punctuation: e;t stays one current word");
+            DoubleShiftTap(pipeEmb, fakeHwnd, null, embClock);
+            CheckPlan(recEmb, 0, 3, "\u0443\u0436\u0435", "ru", "embedded punctuation: double Shift converts all of e;t to \u0443\u0436\u0435");
+            CheckEq(pipeEmb.CurrentBuffer, "\u0443\u0436\u0435", "embedded punctuation: the whole converted word stays in the buffer");
+            PressVk(pipeEmb, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(recEmb.Retypes.Count == 1, "embedded punctuation: Space after the manual toggle sends no extra retype",
+                  "retypes=" + recEmb.Retypes.Count);
+            LastSegmentRecord embSeg = pipeEmb.PeekSegment(fakeHwnd, embClock);
+            Check(embSeg != null && embSeg.Text == "\u0443\u0436\u0435" && embSeg.Layout == "ru" && embSeg.Separator == " ",
+                  "embedded punctuation: the whole converted word + space is the next segment",
+                  embSeg == null ? "(null)" : embSeg.Text + "/" + embSeg.Layout + " sep=" + Show(embSeg.Separator));
+            DoubleShiftTap(pipeEmb, fakeHwnd, null, embClock);
+            CheckPlan(recEmb, 1, 4, "e;t ", "en", "embedded punctuation: the next gesture returns e;t with its space");
+
+            // (b) the same word auto-converts as a whole on Space (no manual gesture).
+            RecordingCorrector recEmbAuto = new RecordingCorrector();
+            KeyboardPipeline pipeEmbAuto = new KeyboardPipeline(embCfg,
+                new Detector(models, DetectorOptions.FromConfig(embCfg)), recEmbAuto,
+                delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+            FeedChars(pipeEmbAuto, "e;t", "en", fakeHwnd, null);
+            PressVk(pipeEmbAuto, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            CheckPlan(recEmbAuto, 0, 3, "\u0443\u0436\u0435", "ru", "embedded punctuation: Space auto-converts e;t to \u0443\u0436\u0435 as a whole");
+            Check(recEmbAuto.Retypes.Count == 1, "embedded punctuation: auto-conversion sends exactly one retype",
+                  "retypes=" + recEmbAuto.Retypes.Count);
+            DoubleShiftTap(pipeEmbAuto, fakeHwnd, null, embClock);
+            CheckPlan(recEmbAuto, 1, 4, "e;t ", "en", "embedded punctuation: after auto-conversion the gesture restores the full raw word");
+
+            // (c) other common words: different ambiguous punctuation keys (; , ' [ ] `).
+            // The last eight entries contain the dot key: in RU it is the letter \u044e.
+            string[] embKeys = new string[] { "nj;t", "vj;tn", "lf;t", "xnj,s", "gj;fkeqcnf", "gj'nb", "b[", "to`",
+                                                "rk.x", "k.,k.", "levf.", "bcrk.xtybt", "cj.p", "n.hmvf", "g.ht", "rjvgm.nth" };
+            string[] embWords = new string[] { "\u0442\u043e\u0436\u0435", "\u043c\u043e\u0436\u0435\u0442", "\u0434\u0430\u0436\u0435", "\u0447\u0442\u043e\u0431\u044b", "\u043f\u043e\u0436\u0430\u043b\u0443\u0439\u0441\u0442\u0430", "\u043f\u043e\u044d\u0442\u0438", "\u0438\u0445", "\u0435\u0449\u0451",
+                                                "\u043a\u043b\u044e\u0447", "\u043b\u044e\u0431\u043b\u044e", "\u0434\u0443\u043c\u0430\u044e", "\u0438\u0441\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435", "\u0441\u043e\u044e\u0437", "\u0442\u044e\u0440\u044c\u043c\u0430", "\u043f\u044e\u0440\u0435", "\u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440" };
+            bool[] embAuto = new bool[] { true, true, true, true, true, true, false, false,
+                                           true, true, true, true, true, true, true, true };
+            for (int ei = 0; ei < embKeys.Length; ei++)
+            {
+                RecordingCorrector recOne = new RecordingCorrector();
+                KeyboardPipeline pipeOne = new KeyboardPipeline(embCfg,
+                    new Detector(models, DetectorOptions.FromConfig(embCfg)), recOne,
+                    delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+                FeedChars(pipeOne, embKeys[ei], "en", fakeHwnd, null);
+                CheckEq(pipeOne.CurrentBuffer, embKeys[ei], "embedded punctuation: " + embKeys[ei] + " stays one current word");
+                DoubleShiftTap(pipeOne, fakeHwnd, null, embClock);
+                CheckPlan(recOne, 0, embKeys[ei].Length, embWords[ei], "ru",
+                          "embedded punctuation: double Shift converts all of " + embKeys[ei] + " to " + embWords[ei]);
+
+                RecordingCorrector recAutoOne = new RecordingCorrector();
+                KeyboardPipeline pipeAutoOne = new KeyboardPipeline(embCfg,
+                    new Detector(models, DetectorOptions.FromConfig(embCfg)), recAutoOne,
+                    delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+                FeedChars(pipeAutoOne, embKeys[ei], "en", fakeHwnd, null);
+                PressVk(pipeAutoOne, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                if (embAuto[ei])
+                {
+                    CheckPlan(recAutoOne, 0, embKeys[ei].Length, embWords[ei], "ru",
+                              "embedded punctuation: Space auto-converts " + embKeys[ei] + " to " + embWords[ei]);
+                    Check(recAutoOne.Retypes.Count == 1, "embedded punctuation: one auto-retype for " + embKeys[ei],
+                          "retypes=" + recAutoOne.Retypes.Count);
+                }
+                else
+                {
+                    // Single-visible-letter tokens remain protected from AUTO-conversion, but
+                    // the whole hand-typed token is still toggleable and keeps its letters.
+                    Check(recAutoOne.Retypes.Count == 0, "embedded punctuation: auto rule is unchanged for " + embKeys[ei],
+                          "retypes=" + recAutoOne.Retypes.Count);
+                }
+            }
+
+            // (c2) the same letters can open a word.  A leading ';' ',' '[' is kept as
+            // leading punctuation; the detector must consider it part of the word too.
+            string[] embLeadKeys = new string[] { ",snm", ",sk", ",jkmit", "[jhjij", ";bnm" };
+            string[] embLeadWords = new string[] { "\u0431\u044b\u0442\u044c", "\u0431\u044b\u043b", "\u0431\u043e\u043b\u044c\u0448\u0435", "\u0445\u043e\u0440\u043e\u0448\u043e", "\u0436\u0438\u0442\u044c" };
+            for (int li = 0; li < embLeadKeys.Length; li++)
+            {
+                RecordingCorrector recLeadOne = new RecordingCorrector();
+                KeyboardPipeline pipeLeadOne = new KeyboardPipeline(embCfg,
+                    new Detector(models, DetectorOptions.FromConfig(embCfg)), recLeadOne,
+                    delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+                FeedChars(pipeLeadOne, embLeadKeys[li], "en", fakeHwnd, null);
+                CheckEq(pipeLeadOne.CurrentBuffer, embLeadKeys[li].Substring(1),
+                        "embedded punctuation: leading key of " + embLeadKeys[li] + " stays attached as a lead");
+                DoubleShiftTap(pipeLeadOne, fakeHwnd, null, embClock);
+                CheckPlan(recLeadOne, 0, embLeadKeys[li].Length, embLeadWords[li], "ru",
+                          "embedded punctuation: double Shift includes the leading key for " + embLeadKeys[li]);
+
+                RecordingCorrector recLeadAuto = new RecordingCorrector();
+                KeyboardPipeline pipeLeadAuto = new KeyboardPipeline(embCfg,
+                    new Detector(models, DetectorOptions.FromConfig(embCfg)), recLeadAuto,
+                    delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+                FeedChars(pipeLeadAuto, embLeadKeys[li], "en", fakeHwnd, null);
+                PressVk(pipeLeadAuto, Native.VK_SPACE, false, "en", fakeHwnd, null);
+                CheckPlan(recLeadAuto, 0, embLeadKeys[li].Length, embLeadWords[li], "ru",
+                          "embedded punctuation: Space auto-converts the leading-letter word " + embLeadKeys[li]);
+                Check(recLeadAuto.Retypes.Count == 1, "embedded punctuation: one auto-retype for leading " + embLeadKeys[li],
+                      "retypes=" + recLeadAuto.Retypes.Count);
+            }
+
+            // (d) normal English punctuation at the end of a known word must not become a
+            // phone number of accidental conversions when the word is continued or terminated.
+            RecordingCorrector recHelloSemi = new RecordingCorrector();
+            KeyboardPipeline pipeHelloSemi = new KeyboardPipeline(embCfg,
+                new Detector(models, DetectorOptions.FromConfig(embCfg)), recHelloSemi,
+                delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+            FeedChars(pipeHelloSemi, "hello;", "en", fakeHwnd, null);
+            PressVk(pipeHelloSemi, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(recHelloSemi.Retypes.Count == 0, "embedded punctuation: kept English 'hello;' is never auto-retyped",
+                  "retypes=" + recHelloSemi.Retypes.Count);
+            LastSegmentRecord helloEmbSeg = pipeHelloSemi.PeekSegment(fakeHwnd, embClock);
+            Check(helloEmbSeg != null && helloEmbSeg.Text == "hello;" && helloEmbSeg.Separator == " ",
+                  "embedded punctuation: kept 'hello;' + space is recorded as one literal tail",
+                  helloEmbSeg == null ? "(null)" : helloEmbSeg.Text + "/sep=" + Show(helloEmbSeg.Separator));
+            RecordingCorrector recApos = new RecordingCorrector();
+            KeyboardPipeline pipeApos = new KeyboardPipeline(embCfg,
+                new Detector(models, DetectorOptions.FromConfig(embCfg)), recApos,
+                delegate { return embClock; }, new GameDetector(embCfg, new FakeWindowProbe()));
+            FeedChars(pipeApos, "don't", "en", fakeHwnd, null);
+            CheckEq(pipeApos.CurrentBuffer, "don't", "embedded punctuation: English contraction stays whole in the buffer");
+            PressVk(pipeApos, Native.VK_SPACE, false, "en", fakeHwnd, null);
+            Check(recApos.Retypes.Count == 0, "embedded punctuation: English contraction is kept", "retypes=" + recApos.Retypes.Count);
+
             // restore the live layout discovery for anything that runs after the selftest
             LayoutMap.SetInstalledLayoutsForTest(null);
             // ---- summary ----

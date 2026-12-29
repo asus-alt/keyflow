@@ -236,6 +236,34 @@ namespace KeyFlow
             }
         }
 
+        /// <summary>v0.15.3: decide whether an ambiguous punctuation key belongs to the
+        /// word currently in the buffer.  Non-dot keys are always kept while the buffer is
+        /// non-empty (unless an explicit substitution rule has just matched: its template
+        /// must still fire on the punctuation key).  A dot needs more care: after an ordinary
+        /// Latin label it is the domain separator used by v0.14/v0.15 ("reg.ru").  We keep
+        /// it only when the prefix clearly looks like a Russian word typed in EN: a one/two
+        /// letter start (k., cj.), a confident detector conversion of the prefix (levf ->
+        /// \u0434\u0443\u043c\u0430), or a score that already leans towards the other layout
+        /// (bcrk -> \u0438\u0441\u043a\u043b).  The thresholds deliberately leave the neutral
+        /// domain label "reg" and all strongly English labels on the old domain path.</summary>
+        private bool ShouldBufferPunctuationAsLetter(char ch, string layout)
+        {
+            if (!_config.EvaluateOnPunctuation) return false;
+            if (!LayoutMap.IsAmbiguousLetterKey(ch, layout)) return false;
+            // A matched substitution is an explicit template: fire it before the punctuation
+            // arrives, exactly as before (CorrectionEngine matches the raw buffer).
+            if (_config.SubstitutionsEnabled
+                && Substitutions.FindMatch(_config.SubstitutionRules, _buffer.Text) != null)
+                return false;
+            if (ch != '.') return true;
+            string text = _buffer.Text;
+            for (int i = 0; i < text.Length; i++)
+                if (LayoutMap.IsAmbiguousLetterKey(text[i], layout)) return true;
+            if (text.Length <= 2) return true;
+            Decision d = _detector.Decide(text, layout);
+            return d.Convert || d.Diff < -0.5;
+        }
+
         /// <summary>v0.11: true while the result of a manual toggle is still protected from
         /// the next automatic conversion (one-shot, 10 s, same window).</summary>
         internal bool PinActive { get { return _pinnedValid; } }
@@ -652,6 +680,27 @@ namespace KeyFlow
                     ClearDotContext();
                     _buffer.Reset();
                     _segment.Invalidate();
+                    return false;
+                }
+                // v0.15.3: in the EN layout ';', '[', ']', ',', '.', '`', '\'' and
+                // their shifted forms produce RU letters (\u0436 \u0445 \u044a \u0431 \u044e \u0451 \u044d).
+                // When such a key lands inside a word typed without switching layout, it is
+                // a letter, not a terminator.  Keep it in the buffer so the complete word is
+                // decided on Space/Enter (auto) or on double Shift (manual).  Before this,
+                // the early terminator evaluated and reset the partial buffer, so "e;t"
+                // became the segment "e;" + a new buffer "t"; double Shift then converted
+                // only the 't'.  The detector decides the complete token at its real
+                // terminator and keeps genuine English punctuation as typed.
+                if (ShouldBufferPunctuationAsLetter(ch, layout))
+                {
+                    _buffer.Append(ch, layout);
+                    if (_buffer.Dropped)
+                    {
+                        ClearPin();
+                        ClearDotContext();
+                        _buffer.Reset();
+                        _segment.Invalidate();
+                    }
                     return false;
                 }
                 string beforeDotText = _buffer.Text;

@@ -219,7 +219,28 @@ namespace KeyFlow
                 }
                 if (d != null) p.DomainRuleHit = true;
             }
-            if (d == null) d = _detector.Decide(typed, layout);
+            // v0.15.3: a leading punctuation key (',' -> RU \u0431, ';' -> \u0436, '[' -> \u0445)
+            // is the first letter of a word typed in the wrong layout.  The buffer-only
+            // detector cannot see that letter (e.g. "snm" = "\u044b\u0442\u044c" is already
+            // converted, but "\u0431\u044b\u043b" = ",sk" needs the leading comma to be
+            // recognized).  If the buffer alone says KEEP, retry the decision with the
+            // recent leading punctuation included.  A buffer that already converts keeps
+            // its old decision (the '>' -> \u044e case), so this only rescues clear misses.
+            bool leadInDetector = false;
+            if (d == null)
+            {
+                d = _detector.Decide(typed, layout);
+                if (!d.Convert && lead.Length > 0
+                    && string.Equals(r.LeadLayout, layout, StringComparison.Ordinal))
+                {
+                    Decision withLead = _detector.Decide(lead + typed, layout);
+                    if (withLead.Convert)
+                    {
+                        d = withLead;
+                        leadInDetector = true;
+                    }
+                }
+            }
             p.Decision = d;
             p.BaseInfo = "app=" + (proc == null ? "?" : proc) + " layout=" + layout
                          + " typed=" + Quote(typed) + " diff=" + d.Diff.ToString("0.00")
@@ -272,7 +293,9 @@ namespace KeyFlow
             p.AutoConverted = true;
             p.SuppressPunctuation = r.HasPunctuation;
             p.LeadIncluded = lead.Length > 0;
-            p.FinalText = leadConverted + d.Converted;
+            // With the lead included in the detector input, d.Converted already contains
+            // the converted lead.  Otherwise it still has to be prepended explicitly.
+            p.FinalText = leadInDetector ? d.Converted : leadConverted + d.Converted;
             p.FinalLayout = d.TargetLayout;
             return p;
         }

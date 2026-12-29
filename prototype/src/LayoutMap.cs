@@ -272,6 +272,21 @@ namespace KeyFlow
             return EnSet.Contains(lower) || RuSet.Contains(lower) || UkSet.Contains(lower);
         }
 
+        /// <summary>v0.15.3: a non-letter key in <paramref name="layout"/> that would
+        /// produce a letter in the other layout.  In EN these are ';' (RU \u0436), '[' (\u0445),
+        /// ']' (\u044a), ',' (\u0431), '.' (\u044e), '`' (\u0451), '\'' (\u044d) and their
+        /// shifted forms.  Such a key is ambiguous: real punctuation in English text, but
+        /// a letter in a Russian word typed while the EN layout is still active.</summary>
+        public static bool IsAmbiguousLetterKey(char ch, string layout)
+        {
+            if (layout != En && layout != Ru && layout != Uk) return false;
+            if (IsLetter(ch, layout)) return false;
+            string other = Other(layout);
+            if (other == Unknown || other == layout) return false;
+            char mapped = FromEnChar(ToEnChar(ch, layout), other);
+            return IsLetter(mapped, other);
+        }
+
         /// <summary>Split text into runs of letters belonging to <paramref name="layout"/>; other characters separate runs.</summary>
         public static List<string> LetterRuns(string text, string layout)
         {
